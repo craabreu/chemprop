@@ -1,4 +1,5 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from enum import auto
 from functools import cached_property
 import logging
 from typing import NamedTuple, TypeAlias
@@ -18,6 +19,7 @@ from chemprop.data.datapoints import (
     ReactionDatapoint,
 )
 from chemprop.data.molgraph import MolGraph
+from chemprop.data.splitting import SplitType, make_split_indices
 from chemprop.featurizers.base import Featurizer
 from chemprop.featurizers.molgraph import (
     BatchCuikMolGraph,
@@ -28,6 +30,7 @@ from chemprop.featurizers.molgraph import (
 )
 from chemprop.featurizers.molgraph.cache import MolGraphCache, MolGraphCacheOnTheFly
 from chemprop.types import Rxn
+from chemprop.utils.utils import EnumMapping
 
 logger = logging.getLogger(__name__)
 
@@ -860,6 +863,11 @@ class MulticomponentDataset(_MolGraphDatasetMixin, Dataset):
         return sum(dset.d_vd for dset in self.datasets)
 
 
+class EnsembleValidation(EnumMapping):
+    SHARED = auto()
+    DISJOINT = auto()
+
+
 @dataclass(repr=False, eq=False)
 class EnsembleDataset(Dataset):
     """An :class:`EnsembleDataset` pairs each datum of a dataset with a fold index for training an
@@ -868,6 +876,12 @@ class EnsembleDataset(Dataset):
     The fold index of a datum is the index of the only ensemble member that validates on it, or
     ``-1`` if there is no such member. Member ``i`` trains on the data whose fold is not ``i`` and
     validates on the data whose fold is ``i`` or ``-1``.
+
+    .. important::
+        A fold of ``-1`` means that all members train on a datum of the training dataset, but that
+        all members validate on a datum of the validation dataset. A validation dataset must
+        therefore not contain the data that the members train on. Use :meth:`split` to get a
+        matching pair of training and validation datasets.
     """
 
     dataset: MoleculeDataset | ReactionDataset
@@ -887,3 +901,85 @@ class EnsembleDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[Datum, int]:
         return self.dataset[idx], int(self.folds[idx])
+
+    @classmethod
+    def split(
+        cls,
+        dataset: MoleculeDataset | ReactionDataset,
+        n_members: int,
+        validation: EnsembleValidation | str = "disjoint",
+        val_size: float = 0.1,
+        split_type: SplitType | str = "random",
+        seed: int = 0,
+    ) -> "tuple[EnsembleDataset, EnsembleDataset]":
+        """Split a dataset into the training and validation datasets of an ensemble.
+
+        The validation data are drawn from the labeled data only. Unlabeled data, i.e., data whose
+        targets are all missing, are kept for training. The two datasets returned are independent
+        of the input dataset, so they are scaled in the usual way: fit a scaler on the training
+        dataset with ``train.dataset.normalize_targets()`` and pass it to
+        ``val.dataset.normalize_targets``.
+
+        Parameters
+        ----------
+        dataset : MoleculeDataset | ReactionDataset
+            the dataset to split. Any test data must have been removed from it.
+        n_members : int
+            the number of members in the ensemble
+        validation : EnsembleValidation | str, default="disjoint"
+            how the members validate. If ``"shared"``, all members validate on the same data and
+            train on the rest. If ``"disjoint"``, each member has its own validation set, which
+            does not overlap with those of the other members, and trains on all other data.
+        val_size : float, default=0.1
+            the proportion of the labeled data in a validation set
+        split_type : SplitType | str, default="random"
+            the type of split used to draw a validation set
+        seed : int, default=0
+            the random seed passed to :func:`~chemprop.data.splitting.make_split_indices`
+
+        Returns
+        -------
+        tuple[EnsembleDataset, EnsembleDataset]
+            the training and the validation dataset. With disjoint validation sets, the validation
+            dataset is ordered by fold.
+
+        Raises
+        ------
+        ValueError
+            if the disjoint validation sets do not fit in the labeled data or the split type is
+            not supported for them
+        """
+        disjoint = EnsembleValidation.get(validation) == EnsembleValidation.DISJOINT
+        n_val_sets = n_members if disjoint else 1
+        if n_val_sets * val_size > 1 + 1e-8:
+            raise ValueError(
+                f"{n_val_sets} disjoint validation sets of size {val_size} do not fit in the data!"
+            )
+        if disjoint and SplitType.get(split_type) in (SplitType.KENNARD_STONE, SplitType.KMEANS):
+            raise ValueError(f"Unsupported split type for disjoint validation sets: {split_type}")
+
+        mols = dataset.mols
+        folds = np.full(len(dataset), -1)
+        rest = np.flatnonzero(np.isfinite(dataset._Y).any(1))
+        n_val = val_size * len(rest)
+        val_idxs = []
+        for i in range(n_val_sets):
+            if round(n_val) >= len(rest):
+                idxs, rest = rest, rest[:0]
+            else:
+                sizes = (1 - n_val / len(rest), n_val / len(rest), 0.0)
+                _, (val,), _ = make_split_indices([mols[j] for j in rest], split_type, sizes, seed)
+                idxs, rest = rest[val], np.delete(rest, val)
+            val_idxs.append(idxs)
+            if disjoint:
+                folds[idxs] = i
+
+        val_idxs = np.concatenate(val_idxs)
+        train_idxs = np.arange(len(dataset))
+        if not disjoint:
+            train_idxs = np.delete(train_idxs, val_idxs)
+
+        return tuple(
+            cls(replace(dataset, data=[dataset.data[j] for j in idxs]), folds[idxs])
+            for idxs in (train_idxs, val_idxs)
+        )

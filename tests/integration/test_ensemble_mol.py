@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 from torch.nn import functional as F
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 
 from chemprop import nn
 from chemprop.data import (
@@ -210,11 +210,14 @@ def test_joint_training_matches_separate_training(members, labeled_data):
 
 def test_quick(members, labeled_data, unlabeled_data, tmp_path):
     """Train with both a fold per member and unlabeled data, monitoring the mean validation loss."""
-    folds = np.r_[np.arange(N_LABELED) % 3, np.full(N_UNLABELED, -1)]
-    dataset = EnsembleDataset(MoleculeDataset(labeled_data + unlabeled_data), folds)
-    sampler = LabeledUnlabeledBatchSampler(folds == -1, batch_size=8, seed=0)
-    train_loader = DataLoader(dataset, batch_sampler=sampler, collate_fn=collate_ensemble_batch)
-    val_dataset = Subset(dataset, np.argsort(folds, kind="stable")[N_UNLABELED:])
+    dataset = MoleculeDataset(labeled_data + unlabeled_data)
+    train_dataset, val_dataset = EnsembleDataset.split(dataset, 3, "disjoint", val_size=0.25)
+    val_dataset.dataset.normalize_targets(train_dataset.dataset.normalize_targets())
+    unlabeled = np.isnan(train_dataset.dataset.Y).all(1)
+    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=8, seed=0)
+    train_loader = DataLoader(
+        train_dataset, batch_sampler=sampler, collate_fn=collate_ensemble_batch
+    )
     val_loader = DataLoader(val_dataset, 8, collate_fn=collate_ensemble_batch)
 
     ensemble = EnsembleMPNN(members, agreement_weight=1.0, agreement_warmup_epochs=1)
