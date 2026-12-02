@@ -9,6 +9,7 @@ from chemprop.data import (
     MoleculeDatapoint,
     MoleculeDataset,
     TrainingBatch,
+    build_dataloader,
     collate_batch,
     collate_ensemble_batch,
 )
@@ -55,6 +56,15 @@ def test_collate(dataset, folds):
     assert batch.fold.tolist() == folds[idxs].tolist()
 
 
+def test_build_dataloader(dataset, folds):
+    dataloader = build_dataloader(EnsembleDataset(dataset, folds), batch_size=8, shuffle=False)
+
+    batch = next(iter(dataloader))
+
+    assert isinstance(batch, EnsembleTrainingBatch)
+    assert batch.fold.tolist() == folds[:8].tolist()
+
+
 def ids(ensemble_dataset, fold=None):
     """the identities of the datapoints of an ensemble dataset, optionally those of a single fold"""
     datapoints = ensemble_dataset.dataset.data
@@ -92,6 +102,21 @@ def test_split_disjoint_too_many_members(dataset):
         EnsembleDataset.split(dataset, 6, "disjoint", val_size=0.2)
 
 
+def test_split_disjoint_balances_small_validation_sets(mols, targets):
+    dataset = MoleculeDataset([MoleculeDatapoint(mol, y) for mol, y in zip(mols[:15], targets)])
+
+    train, _ = EnsembleDataset.split(dataset, 10, "disjoint", val_size=0.1)
+
+    assert sorted(np.bincount(train.folds)) == [1] * 5 + [2] * 5
+
+
+def test_split_disjoint_too_few_data(mols, targets):
+    dataset = MoleculeDataset([MoleculeDatapoint(mol, y) for mol, y in zip(mols[:5], targets)])
+
+    with pytest.raises(ValueError, match="Not enough labeled data"):
+        EnsembleDataset.split(dataset, 10, "disjoint", val_size=0.1)
+
+
 @pytest.mark.parametrize("validation,n_val", [("shared", 16), ("disjoint", 64)])
 def test_split_keeps_unlabeled_data_for_training(mols, targets, validation, n_val):
     targets = targets.copy()
@@ -114,7 +139,7 @@ def test_split_disjoint_scaffold_balanced(dataset):
         for i in range(3)
     ]
 
-    assert all(scaffolds)
+    assert np.bincount(val.folds).tolist() == [20, 20, 20]
     assert len(scaffolds[0] | scaffolds[1] | scaffolds[2]) == sum(map(len, scaffolds))
 
 

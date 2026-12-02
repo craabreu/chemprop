@@ -101,8 +101,17 @@ def test_agreement_pulls_each_member_toward_a_fixed_mean():
         [nn.MveFFN(input_dim=32), nn.MveFFN(input_dim=32)],
         [nn.RegressionFFN(input_dim=32), nn.BinaryClassificationFFN(input_dim=32)],
         [nn.RegressionFFN(input_dim=32), nn.RegressionFFN(input_dim=32, n_tasks=2)],
+        [
+            nn.MulticlassClassificationFFN(input_dim=32, n_classes=3),
+            nn.MulticlassClassificationFFN(input_dim=32, n_classes=4),
+        ],
     ],
-    ids=["unsupported predictor", "mixed predictors", "mixed numbers of tasks"],
+    ids=[
+        "unsupported predictor",
+        "mixed predictors",
+        "mixed numbers of tasks",
+        "mixed numbers of classes",
+    ],
 )
 def test_invalid_members(predictors):
     with pytest.raises(ValueError):

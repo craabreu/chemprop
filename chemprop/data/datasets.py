@@ -931,7 +931,8 @@ class EnsembleDataset(Dataset):
             train on the rest. If ``"disjoint"``, each member has its own validation set, which
             does not overlap with those of the other members, and trains on all other data.
         val_size : float, default=0.1
-            the proportion of the labeled data in a validation set
+            the proportion of the labeled data in a validation set. The sizes of the validation
+            sets of a random split differ by at most one datum.
         split_type : SplitType | str, default="random"
             the type of split used to draw a validation set
         seed : int, default=0
@@ -946,30 +947,42 @@ class EnsembleDataset(Dataset):
         Raises
         ------
         ValueError
-            if the disjoint validation sets do not fit in the labeled data or the split type is
-            not supported for them
+            if the disjoint validation sets do not fit in the labeled data, there are not enough
+            labeled data to give each validation set a datum or the split type is not supported
+            for disjoint validation sets
         """
         disjoint = EnsembleValidation.get(validation) == EnsembleValidation.DISJOINT
+        split_type = SplitType.get(split_type)
         n_val_sets = n_members if disjoint else 1
         if n_val_sets * val_size > 1 + 1e-8:
             raise ValueError(
                 f"{n_val_sets} disjoint validation sets of size {val_size} do not fit in the data!"
             )
-        if disjoint and SplitType.get(split_type) in (SplitType.KENNARD_STONE, SplitType.KMEANS):
+        if disjoint and split_type in (SplitType.KENNARD_STONE, SplitType.KMEANS):
             raise ValueError(f"Unsupported split type for disjoint validation sets: {split_type}")
 
         mols = dataset.mols
         folds = np.full(len(dataset), -1)
         rest = np.flatnonzero(np.isfinite(dataset._Y).any(1))
-        n_val = val_size * len(rest)
+        n_val = round(n_val_sets * val_size * len(rest))
+        if n_val < n_val_sets:
+            raise ValueError(
+                f"Not enough labeled data for {n_val_sets} validation set(s) of size {val_size}! "
+                f"got: {len(rest)}"
+            )
+        # a scaffold split rounds the size of a validation set down and the others round it up
+        half = 0.5 if split_type == SplitType.SCAFFOLD_BALANCED else -0.5
         val_idxs = []
         for i in range(n_val_sets):
-            if round(n_val) >= len(rest):
+            size = round(n_val / (n_val_sets - i))
+            if size >= len(rest):
                 idxs, rest = rest, rest[:0]
             else:
-                sizes = (1 - n_val / len(rest), n_val / len(rest), 0.0)
+                fraction = (size + half) / len(rest)
+                sizes = (1 - fraction, fraction, 0.0)
                 _, (val,), _ = make_split_indices([mols[j] for j in rest], split_type, sizes, seed)
                 idxs, rest = rest[val], np.delete(rest, val)
+            n_val -= len(idxs)
             val_idxs.append(idxs)
             if disjoint:
                 folds[idxs] = i

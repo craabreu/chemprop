@@ -33,8 +33,9 @@ class EnsembleMPNN(pl.LightningModule):
     batch, times a weight, is then added to the training loss.
 
     The validation loss of member ``i`` is logged as ``val_loss_i`` and the mean over the members
-    as ``val_loss``. After training, each member is an ordinary :class:`MPNN` that can be saved
-    with :func:`~chemprop.models.save_model`.
+    as ``val_loss``. A member that gets no validation data in an epoch is left out of both. After
+    training, each member is an ordinary :class:`MPNN` that can be saved with
+    :func:`~chemprop.models.save_model`.
 
     Parameters
     ----------
@@ -42,8 +43,8 @@ class EnsembleMPNN(pl.LightningModule):
         the members of the ensemble. They may differ in architecture, but must have the same type
         of predictor, one of :class:`~chemprop.nn.predictors.RegressionFFN`,
         :class:`~chemprop.nn.predictors.BinaryClassificationFFN` or
-        :class:`~chemprop.nn.predictors.MulticlassClassificationFFN`, and the same number of tasks.
-        For regression, they must also share the scaling of their targets.
+        :class:`~chemprop.nn.predictors.MulticlassClassificationFFN`, and the same number of tasks
+        and classes. For regression, they must also share the scaling of their targets.
     agreement_weight : float, default=0.0
         the final weight of the agreement term in the training loss. If 0, unlabeled data do not
         contribute to the loss.
@@ -62,7 +63,7 @@ class EnsembleMPNN(pl.LightningModule):
     ------
     ValueError
         if the predictors of the members are of an unsupported type, are not all of the same type
-        or do not all have the same number of tasks
+        or do not all have the same number of tasks and classes
     """
 
     def __init__(
@@ -95,6 +96,8 @@ class EnsembleMPNN(pl.LightningModule):
             raise ValueError("All members must have the same type of predictor!")
         if any(predictor.n_tasks != predictors[0].n_tasks for predictor in predictors):
             raise ValueError("All members must have the same number of tasks!")
+        if len({getattr(predictor, "n_classes", None) for predictor in predictors}) > 1:
+            raise ValueError("All members must have the same number of classes!")
 
     def forward(
         self, bmg: BatchMolGraph, V_d: Tensor | None = None, X_d: Tensor | None = None
@@ -157,6 +160,7 @@ class EnsembleMPNN(pl.LightningModule):
             mask_i = mask & (fold != i).unsqueeze(1)
             if mask_i.any():
                 l = l + member.criterion(preds_i, targets, mask_i, weights, lt_mask, gt_mask)
+                member.criterion.reset()
 
         unlabeled = ~mask.any(1)
         if self.agreement_weight > 0 and unlabeled.any():
@@ -165,6 +169,9 @@ class EnsembleMPNN(pl.LightningModule):
             weight = self.agreement_weight * warmup
             l = l + weight * self.agreement(torch.stack(preds)[:, unlabeled])
             self.log("agreement_weight", weight, batch_size=len(bmg))
+
+        if not isinstance(l, Tensor):  # nothing to train on: skip the batch
+            return None
 
         self.log("train_loss", l, batch_size=len(bmg), prog_bar=True, on_epoch=True)
 
@@ -190,11 +197,13 @@ class EnsembleMPNN(pl.LightningModule):
     def on_validation_epoch_end(self) -> None:
         losses = []
         for i, member in enumerate(self.members):
-            losses.append(member.metrics[-1].compute())
+            if member.metrics[-1].num_samples > 0:
+                losses.append(member.metrics[-1].compute())
+                self.log(f"val_loss_{i}", losses[-1])
             member.metrics[-1].reset()
-            self.log(f"val_loss_{i}", losses[-1])
 
-        self.log("val_loss", torch.stack(losses).mean(), prog_bar=True)
+        if losses:
+            self.log("val_loss", torch.stack(losses).mean(), prog_bar=True)
 
     def predict_step(self, batch: TrainingBatch, batch_idx: int, dataloader_idx: int = 0) -> Tensor:
         bmg, V_d, X_d, *_ = batch

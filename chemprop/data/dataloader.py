@@ -5,12 +5,14 @@ from torch.utils.data import DataLoader
 from chemprop.data.collate import (
     collate_batch,
     collate_cuik_batch,
+    collate_ensemble_batch,
     collate_mol_atom_bond_batch,
     collate_multicomponent,
 )
 from chemprop.data.datasets import (
     CuikmolmakerDataset,
     CuikmolmakerReactionDataset,
+    EnsembleDataset,
     MolAtomBondDataset,
     MoleculeDataset,
     MulticomponentDataset,
@@ -26,7 +28,8 @@ def build_dataloader(
     | CuikmolmakerDataset
     | MolAtomBondDataset
     | ReactionDataset
-    | MulticomponentDataset,
+    | MulticomponentDataset
+    | EnsembleDataset,
     batch_size: int = 64,
     num_workers: int = 0,
     class_balance: bool = False,
@@ -39,7 +42,7 @@ def build_dataloader(
 
     Parameters
     ----------
-    dataset : MoleculeDataset | ReactionDataset | MulticomponentDataset
+    dataset : MoleculeDataset | ReactionDataset | MulticomponentDataset | EnsembleDataset
         The dataset containing the molecules or reactions to load.
     batch_size : int, default=64
         the batch size to load.
@@ -71,6 +74,8 @@ def build_dataloader(
         collate_fn = collate_cuik_batch
     elif isinstance(dataset, MolAtomBondDataset):
         collate_fn = collate_mol_atom_bond_batch
+    elif isinstance(dataset, EnsembleDataset):
+        collate_fn = collate_ensemble_batch
     else:
         collate_fn = collate_batch
 

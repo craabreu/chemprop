@@ -103,6 +103,17 @@ def test_member_trains_on_data_outside_its_fold(members, labeled_data, folds):
     torch.testing.assert_close(recorder.losses[0], expected)
 
 
+def test_batch_without_training_data_is_skipped(members, unlabeled_data):
+    expected = copy.deepcopy(members)
+    dataloader = build_dataloader(unlabeled_data, np.full(N_UNLABELED, -1), N_UNLABELED)
+
+    build_trainer(max_epochs=1).fit(EnsembleMPNN(members), dataloader)
+
+    for member, expected_member in zip(members, expected):
+        for param, expected_param in zip(member.parameters(), expected_member.parameters()):
+            torch.testing.assert_close(param, expected_param)
+
+
 def test_agreement_on_unlabeled_data_is_added_to_the_loss(members, labeled_data, unlabeled_data):
     ensemble = EnsembleMPNN(members, agreement_weight=0.5, agreement_warmup_epochs=0)
     folds = np.r_[np.arange(N_LABELED) % 4 - 1, np.full(N_UNLABELED, -1)]
@@ -157,6 +168,18 @@ def test_member_validates_on_its_fold_and_on_shared_data(members, labeled_data):
     assert results["val_loss"] == pytest.approx(torch.stack(expected).mean().item())
 
 
+def test_member_without_validation_data_is_left_out_of_the_mean(members, labeled_data):
+    """The validation data may not reach all members, e.g., in the sanity check of a trainer."""
+    folds = np.repeat([0, 1, 2], [6, 5, 5])
+    dataloader = build_dataloader(labeled_data, folds, 6)
+    batch, _ = next(iter(dataloader))
+    expected = supervised_loss(members[0], batch, slice(None))
+
+    (results,) = build_trainer(limit_val_batches=1).validate(EnsembleMPNN(members), dataloader)
+
+    assert results == pytest.approx({"val_loss_0": expected.item(), "val_loss": expected.item()})
+
+
 def test_validation_loss_starts_afresh_each_epoch(members, labeled_data):
     folds = np.full(N_LABELED, -1)
     ensemble = EnsembleMPNN(members)
@@ -206,6 +229,21 @@ def test_joint_training_matches_separate_training(members, labeled_data):
     for member, loner in zip(members, loners):
         for param, expected in zip(member.parameters(), loner.parameters()):
             torch.testing.assert_close(param, expected)
+
+
+def test_member_trains_alone_afterwards_as_a_fresh_copy_would(members, labeled_data, tmp_path):
+    """Training in an ensemble leaves nothing behind in a member's loss function."""
+    dataloader = build_dataloader(labeled_data, np.full(N_LABELED, -1), 8)
+    build_trainer(max_epochs=1).fit(EnsembleMPNN(members), dataloader)
+    save_model(tmp_path / "member.pt", members[0])
+    dataloader = DataLoader(MoleculeDataset(labeled_data), 8, collate_fn=collate_batch)
+    losses = []
+    for member in (members[0], MPNN.load_from_file(tmp_path / "member.pt")):
+        trainer = build_trainer(max_epochs=1)
+        trainer.fit(member, dataloader)
+        losses.append(trainer.callback_metrics["train_loss_epoch"].item())
+
+    assert losses[0] == pytest.approx(losses[1])
 
 
 def test_quick(members, labeled_data, unlabeled_data, tmp_path):
