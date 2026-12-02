@@ -1,7 +1,13 @@
 import numpy as np
 import pytest
 
-from chemprop.data import ClassBalanceSampler, MoleculeDatapoint, MoleculeDataset, SeededSampler
+from chemprop.data import (
+    ClassBalanceSampler,
+    LabeledUnlabeledBatchSampler,
+    MoleculeDatapoint,
+    MoleculeDataset,
+    SeededSampler,
+)
 from chemprop.featurizers.molgraph import SimpleMoleculeMolGraphFeaturizer
 
 
@@ -105,3 +111,62 @@ def test_seed_class_balance_reproducibility(mols, bin_targets, featurizer, seed)
     sampler2 = ClassBalanceSampler(dset.Y, seed, True)
 
     assert list(sampler1) == list(sampler2)
+
+
+@pytest.fixture
+def unlabeled():
+    """a mask over 25 rows: 17 labeled rows followed by 8 unlabeled ones"""
+    return np.arange(25) >= 17
+
+
+def test_labeled_unlabeled_length(unlabeled):
+    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
+
+    assert len(sampler) == 5
+    assert len(list(sampler)) == 5
+
+
+def test_labeled_unlabeled_epoch_covers_labeled_rows_once(unlabeled):
+    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
+
+    idxs = np.concatenate(list(sampler))
+
+    assert sorted(idxs[~unlabeled[idxs]]) == list(range(17))
+
+
+def test_labeled_unlabeled_fixed_mix(unlabeled):
+    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
+
+    batches = [np.array(batch) for batch in sampler]
+
+    assert [unlabeled[batch].sum() for batch in batches] == [4, 4, 4, 4, 4]
+    assert [(~unlabeled[batch]).sum() for batch in batches] == [4, 4, 4, 4, 1]
+
+
+def test_labeled_unlabeled_cycles_unlabeled_rows_across_epochs(unlabeled):
+    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
+
+    idxs = np.concatenate(list(sampler) + list(sampler))
+    drawn = idxs[unlabeled[idxs]].reshape(5, 8)
+
+    for cycle in drawn:
+        assert sorted(cycle) == list(range(17, 25))
+
+
+def test_labeled_unlabeled_shuffle(unlabeled):
+    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
+
+    assert list(sampler) != list(sampler)
+
+
+def test_labeled_unlabeled_fixed_shuffle(unlabeled, seed):
+    sampler1 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=seed)
+    sampler2 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=seed)
+
+    assert list(sampler1) == list(sampler2)
+
+
+@pytest.mark.parametrize("unlabeled", [np.zeros(5, bool), np.ones(5, bool)])
+def test_labeled_unlabeled_needs_both_kinds(unlabeled):
+    with pytest.raises(ValueError):
+        LabeledUnlabeledBatchSampler(unlabeled, batch_size=4)

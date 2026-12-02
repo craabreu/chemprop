@@ -858,3 +858,32 @@ class MulticomponentDataset(_MolGraphDatasetMixin, Dataset):
     @property
     def d_vd(self) -> list[int]:
         return sum(dset.d_vd for dset in self.datasets)
+
+
+@dataclass(repr=False, eq=False)
+class EnsembleDataset(Dataset):
+    """An :class:`EnsembleDataset` pairs each datum of a dataset with a fold index for training an
+    :class:`~chemprop.models.EnsembleMPNN`
+
+    The fold index of a datum is the index of the only ensemble member that validates on it, or
+    ``-1`` if there is no such member. Member ``i`` trains on the data whose fold is not ``i`` and
+    validates on the data whose fold is ``i`` or ``-1``.
+    """
+
+    dataset: MoleculeDataset | ReactionDataset
+    """the dataset to wrap"""
+    folds: ArrayLike
+    """the fold index of each datum"""
+
+    def __post_init__(self):
+        if len(self.folds) != len(self.dataset):
+            raise ValueError(
+                "Dataset and folds must have the same length! "
+                f"got: {len(self.dataset)} and {len(self.folds)}"
+            )
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, idx: int) -> tuple[Datum, int]:
+        return self.dataset[idx], int(self.folds[idx])

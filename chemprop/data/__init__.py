@@ -1,10 +1,12 @@
 from .collate import (
     BatchMolAtomBondGraph,
     BatchMolGraph,
+    EnsembleTrainingBatch,
     MolAtomBondTrainingBatch,
     MulticomponentTrainingBatch,
     TrainingBatch,
     collate_batch,
+    collate_ensemble_batch,
     collate_mol_atom_bond_batch,
     collate_multicomponent,
 )
@@ -20,6 +22,7 @@ from .datasets import (
     CuikmolmakerDataset,
     CuikmolmakerReactionDataset,
     Datum,
+    EnsembleDataset,
     MolAtomBondDataset,
     MolAtomBondDatum,
     MoleculeDataset,
@@ -28,7 +31,7 @@ from .datasets import (
     ReactionDataset,
 )
 from .molgraph import MolGraph
-from .samplers import ClassBalanceSampler, SeededSampler
+from .samplers import ClassBalanceSampler, LabeledUnlabeledBatchSampler, SeededSampler
 from .splitting import SplitType, make_split_indices, split_data_by_indices
 
 __all__ = [
@@ -36,6 +39,8 @@ __all__ = [
     "BatchMolGraph",
     "TrainingBatch",
     "collate_batch",
+    "EnsembleTrainingBatch",
+    "collate_ensemble_batch",
     "MolAtomBondTrainingBatch",
     "collate_mol_atom_bond_batch",
     "MulticomponentTrainingBatch",
@@ -54,9 +59,11 @@ __all__ = [
     "MolAtomBondDatum",
     "MolAtomBondDataset",
     "MulticomponentDataset",
+    "EnsembleDataset",
     "MolGraphDataset",
     "MolGraph",
     "ClassBalanceSampler",
+    "LabeledUnlabeledBatchSampler",
     "SeededSampler",
     "SplitType",
     "make_split_indices",

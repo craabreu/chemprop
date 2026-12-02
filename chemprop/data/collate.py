@@ -97,6 +97,17 @@ def collate_batch(batch: Iterable[Datum]) -> TrainingBatch:
     )
 
 
+class EnsembleTrainingBatch(NamedTuple):
+    batch: TrainingBatch
+    fold: Tensor
+
+
+def collate_ensemble_batch(batch: Iterable[tuple[Datum, int]]) -> EnsembleTrainingBatch:
+    data, folds = zip(*batch)
+
+    return EnsembleTrainingBatch(collate_batch(data), torch.tensor(folds, dtype=torch.long))
+
+
 def collate_cuik_batch(batch: CuikBatchedDatum) -> TrainingBatch:
     bmg, V_d, X_d, Y, weights, lt_mask, gt_mask = batch
     return TrainingBatch(

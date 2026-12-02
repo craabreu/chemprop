@@ -64,3 +64,53 @@ class ClassBalanceSampler(Sampler):
     def __len__(self) -> int:
         """the number of indices that will be sampled."""
         return self.length
+
+
+class LabeledUnlabeledBatchSampler(Sampler):
+    """A :class:`LabeledUnlabeledBatchSampler` yields batches of indices with a fixed mix of labeled
+    and unlabeled data, whatever their proportion in the dataset
+
+    Each batch holds up to ``batch_size`` labeled indices followed by ``batch_size`` unlabeled
+    ones. One epoch is one shuffled pass over the labeled data. The unlabeled data are cycled
+    through in shuffled passes that continue from one epoch to the next.
+
+    Parameters
+    ----------
+    unlabeled : np.ndarray
+        a boolean array of shape ``n`` that is `True` where a datapoint is unlabeled
+    batch_size : int, default=64
+        the number of labeled indices and the number of unlabeled indices in each batch
+    seed : int | None, default=None
+        the random seed to use for shuffling
+
+    Raises
+    ------
+    ValueError
+        if there are no labeled or no unlabeled datapoints
+    """
+
+    def __init__(self, unlabeled: np.ndarray, batch_size: int = 64, seed: Optional[int] = None):
+        unlabeled = np.asarray(unlabeled, bool)
+        self.labeled_idxs = np.flatnonzero(~unlabeled)
+        self.unlabeled_idxs = np.flatnonzero(unlabeled)
+        if len(self.labeled_idxs) == 0 or len(self.unlabeled_idxs) == 0:
+            raise ValueError("arg 'unlabeled' must flag some, but not all, of the datapoints!")
+
+        self.batch_size = batch_size
+        self.rg = np.random.default_rng(seed)
+        self.pool = self.unlabeled_idxs[:0]
+
+    def __iter__(self) -> Iterator[list[int]]:
+        """an iterator over batches of indices to sample."""
+        labeled_idxs = self.rg.permutation(self.labeled_idxs)
+
+        for i in range(0, len(labeled_idxs), self.batch_size):
+            while len(self.pool) < self.batch_size:
+                self.pool = np.concatenate([self.pool, self.rg.permutation(self.unlabeled_idxs)])
+            unlabeled_idxs, self.pool = np.split(self.pool, [self.batch_size])
+
+            yield [*labeled_idxs[i : i + self.batch_size].tolist(), *unlabeled_idxs.tolist()]
+
+    def __len__(self) -> int:
+        """the number of batches that will be sampled."""
+        return -(-len(self.labeled_idxs) // self.batch_size)
