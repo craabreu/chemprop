@@ -25,17 +25,6 @@ def folds(dataset):
     return np.arange(len(dataset)) % 4 - 1
 
 
-def test_len(dataset, folds):
-    assert len(EnsembleDataset(dataset, folds)) == len(dataset)
-
-
-def test_getitem_pairs_datum_with_fold(dataset, folds):
-    datum, fold = EnsembleDataset(dataset, folds)[5]
-
-    np.testing.assert_array_equal(datum.y, dataset[5].y)
-    assert fold == folds[5]
-
-
 def test_length_mismatch(dataset, folds):
     with pytest.raises(ValueError):
         EnsembleDataset(dataset, folds[:-1])

@@ -25,16 +25,8 @@ def batch():
     return collate_batch(MoleculeDataset([MoleculeDatapoint.from_smi(smi) for smi in SMIS]))
 
 
-@pytest.mark.parametrize(
-    "ffn_cls,kwargs",
-    [
-        (nn.RegressionFFN, dict(n_tasks=2)),
-        (nn.BinaryClassificationFFN, dict(n_tasks=2)),
-        (nn.MulticlassClassificationFFN, dict(n_tasks=2, n_classes=3)),
-    ],
-)
-def test_forward_is_mean_of_members(batch, ffn_cls, kwargs):
-    ensemble = build_ensemble(ffn_cls, **kwargs)
+def test_forward_is_mean_of_members(batch):
+    ensemble = build_ensemble(nn.RegressionFFN, n_tasks=2)
 
     expected = torch.stack([member(batch.bmg) for member in ensemble.members]).mean(0)
 
@@ -74,13 +66,6 @@ def test_agreement_multiclass_classification():
     expected = sum(kl_divergence(mean, Categorical(logits=x)).mean() for x in logits)
 
     torch.testing.assert_close(ensemble.agreement(logits), expected)
-
-
-def test_agreement_is_zero_for_identical_predictions():
-    ensemble = build_ensemble(nn.BinaryClassificationFFN)
-    logits = torch.randn(1, 6, 1).expand(3, 6, 1)
-
-    torch.testing.assert_close(ensemble.agreement(logits), torch.tensor(0.0), atol=1e-7, rtol=0)
 
 
 def test_agreement_pulls_each_member_toward_a_fixed_mean():

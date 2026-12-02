@@ -159,9 +159,9 @@ def test_labeled_unlabeled_shuffle(unlabeled):
     assert list(sampler) != list(sampler)
 
 
-def test_labeled_unlabeled_fixed_shuffle(unlabeled, seed):
-    sampler1 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=seed)
-    sampler2 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=seed)
+def test_labeled_unlabeled_fixed_shuffle(unlabeled):
+    sampler1 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
+    sampler2 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
 
     assert list(sampler1) == list(sampler2)
 

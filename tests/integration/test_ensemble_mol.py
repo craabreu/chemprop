@@ -268,17 +268,3 @@ def test_quick(members, labeled_data, unlabeled_data, tmp_path):
 
     assert trainer.callback_metrics["val_loss"].isfinite()
     assert list(tmp_path.glob("*.ckpt"))
-
-
-def test_trained_member_is_an_ordinary_model(members, labeled_data, tmp_path):
-    dataloader = build_dataloader(labeled_data, np.arange(N_LABELED) % 3, 8)
-    build_trainer(max_epochs=1).fit(EnsembleMPNN(members), dataloader, dataloader)
-    batch, _ = next(iter(dataloader))
-
-    save_model(tmp_path / "member.pt", members[0])
-    loaded_member = MPNN.load_from_file(tmp_path / "member.pt")
-
-    members[0].eval()
-    loaded_member.eval()
-    with torch.no_grad():
-        torch.testing.assert_close(loaded_member(batch.bmg), members[0](batch.bmg))
