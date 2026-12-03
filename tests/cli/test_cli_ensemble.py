@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from chemprop.cli.main import main
+from chemprop.data import build_dataloader
 
 pytestmark = pytest.mark.CLI
 
@@ -31,7 +32,17 @@ def train(monkeypatch, data_path, save_dir, *extra_args):
 
 
 def test_train_disjoint_validation(monkeypatch, data_path, tmp_path):
+    batch_sizes = []
+
+    def spy(dataset, batch_size, *args, **kwargs):
+        batch_sizes.append(batch_size)
+        return build_dataloader(dataset, batch_size, *args, **kwargs)
+
+    monkeypatch.setattr("chemprop.cli.train.build_dataloader", spy)
     (splits,) = train(monkeypatch, data_path, tmp_path / "a", "--disjoint-validation")
+
+    # each model trains on 80 of the 90 data, i.e., on 64 of the 72 data of a batch on average
+    assert batch_sizes[:2] == [72, 64]
 
     val = [set(idxs) for idxs in splits["val"]]
     assert [len(idxs) for idxs in val] == [10, 10, 10]

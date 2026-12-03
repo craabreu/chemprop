@@ -95,7 +95,8 @@ class EnsembleMPNN(pl.LightningModule):
         members = ...  # three MPNNs with `UnscaleTransform.from_standard_scaler(scaler)`
 
         unlabeled = np.isnan(train.dataset.Y).all(1)
-        sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=32)
+        # larger batches, so that each member trains on 32 labeled data per batch on average
+        sampler = LabeledUnlabeledBatchSampler(unlabeled, train.shared_batch_size(32), 32)
         train_loader = build_dataloader(train, batch_sampler=sampler)
         val_loader = build_dataloader(val, shuffle=False)
 

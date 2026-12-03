@@ -75,6 +75,17 @@ def ids(ensemble_dataset, fold=None):
     return [id(d) for d, f in zip(datapoints, ensemble_dataset.folds) if fold is None or f == fold]
 
 
+def test_shared_batch_size(mols, targets):
+    """Each of four members is held out from 2 of the 10 labeled data, so it trains on 4/5 of a
+    batch. The unlabeled data do not count."""
+    targets = np.concatenate([targets[:10], np.full((5, 1), np.nan)])
+    dataset = MoleculeDataset([MoleculeDatapoint(mol, y) for mol, y in zip(mols[:15], targets)])
+    folds = [0, 0, 1, 1, 2, 2, 3, 3, -1, -1, -1, -1, -1, -1, -1]
+
+    assert EnsembleDataset(dataset, folds).shared_batch_size(64) == 80
+    assert EnsembleDataset(dataset, np.full(15, -1)).shared_batch_size(64) == 64
+
+
 def test_from_validation_indices_must_not_overlap(dataset):
     with pytest.raises(ValueError, match="overlap"):
         EnsembleDataset.from_validation_indices(dataset, [[0, 1, 2], [2, 3]])

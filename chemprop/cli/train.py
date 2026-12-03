@@ -209,7 +209,7 @@ def add_train_args(parser: ArgumentParser) -> ArgumentParser:
     parser.add_argument(
         "--disjoint-validation",
         action="store_true",
-        help="Train the models of the ensemble together, each with its own validation set of the size given in ``--split-sizes``. A model trains on all data outside its validation set and the test set.",
+        help="Train the models of the ensemble together, each with its own validation set of the size given in ``--split-sizes``. A model trains on all data outside its validation set and the test set. Batches are made larger so that each model trains on ``--batch-size`` data per batch on average.",
     )
     parser.add_argument(
         "--agreement-weight",
@@ -2586,22 +2586,28 @@ def main(args):
                 if val_dset is not None:
                     val_dset.cache = True
 
+        train_batch_size = args.batch_size
+        if train_folds is not None:
+            train_dset = EnsembleDataset(train_dset, train_folds)
+            # each model trains on only a part of a batch, so make it larger
+            train_batch_size = train_dset.shared_batch_size(args.batch_size)
+
         batch_sampler = None
         if args.agreement_weight > 0:
-            unlabeled = np.isnan(train_dset.Y).all(1)
+            unlabeled = np.isnan(train_dset.dataset.Y).all(1)
             if not unlabeled.any():
                 raise ArgumentError(
                     argument=None, message="--agreement-weight needs data without target values"
                 )
-            batch_sampler = LabeledUnlabeledBatchSampler(unlabeled, args.batch_size, args.data_seed)
-        if train_folds is not None:
-            train_dset = EnsembleDataset(train_dset, train_folds)
+            batch_sampler = LabeledUnlabeledBatchSampler(
+                unlabeled, train_batch_size, args.batch_size, args.data_seed
+            )
         if val_folds is not None:
             val_dset = EnsembleDataset(val_dset, val_folds)
 
         train_loader = build_dataloader(
             train_dset,
-            args.batch_size,
+            train_batch_size,
             args.num_workers,
             class_balance=args.class_balance,
             seed=args.data_seed,

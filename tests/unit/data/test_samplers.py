@@ -132,6 +132,15 @@ def test_labeled_unlabeled_epoch(unlabeled):
     assert sorted(idxs[~unlabeled[idxs]]) == list(range(17))
 
 
+def test_labeled_unlabeled_batch_sizes_can_differ(unlabeled):
+    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, unlabeled_batch_size=2, seed=0)
+
+    batches = [np.array(batch) for batch in sampler]
+
+    assert [(~unlabeled[batch]).sum() for batch in batches] == [4, 4, 4, 4, 1]
+    assert [unlabeled[batch].sum() for batch in batches] == [2, 2, 2, 2, 2]
+
+
 def test_labeled_unlabeled_cycles_unlabeled_rows_across_epochs(unlabeled):
     sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
 

@@ -71,16 +71,18 @@ class LabeledUnlabeledBatchSampler(Sampler):
     """A :class:`LabeledUnlabeledBatchSampler` yields batches of indices with a fixed mix of labeled
     and unlabeled data, whatever their proportion in the dataset
 
-    Each batch holds up to ``batch_size`` labeled indices followed by ``batch_size`` unlabeled
-    ones. One epoch is one shuffled pass over the labeled data. The unlabeled data are cycled
-    through in shuffled passes that continue from one epoch to the next.
+    Each batch holds up to ``batch_size`` labeled indices followed by ``unlabeled_batch_size``
+    unlabeled ones. One epoch is one shuffled pass over the labeled data. The unlabeled data are
+    cycled through in shuffled passes that continue from one epoch to the next.
 
     Parameters
     ----------
     unlabeled : np.ndarray
         a boolean array of shape ``n`` that is `True` where a datapoint is unlabeled
     batch_size : int, default=64
-        the number of labeled indices and the number of unlabeled indices in each batch
+        the number of labeled indices in each batch
+    unlabeled_batch_size : int | None, default=None
+        the number of unlabeled indices in each batch. If ``None``, it is ``batch_size``.
     seed : int | None, default=None
         the random seed to use for shuffling
 
@@ -90,7 +92,13 @@ class LabeledUnlabeledBatchSampler(Sampler):
         if there are no labeled or no unlabeled datapoints
     """
 
-    def __init__(self, unlabeled: np.ndarray, batch_size: int = 64, seed: Optional[int] = None):
+    def __init__(
+        self,
+        unlabeled: np.ndarray,
+        batch_size: int = 64,
+        unlabeled_batch_size: Optional[int] = None,
+        seed: Optional[int] = None,
+    ):
         unlabeled = np.asarray(unlabeled, bool)
         self.labeled_idxs = np.flatnonzero(~unlabeled)
         self.unlabeled_idxs = np.flatnonzero(unlabeled)
@@ -98,6 +106,7 @@ class LabeledUnlabeledBatchSampler(Sampler):
             raise ValueError("arg 'unlabeled' must flag some, but not all, of the datapoints!")
 
         self.batch_size = batch_size
+        self.unlabeled_batch_size = unlabeled_batch_size or batch_size
         self.rg = np.random.default_rng(seed)
         self.pool = np.array([], int)
 
@@ -106,9 +115,9 @@ class LabeledUnlabeledBatchSampler(Sampler):
         labeled_idxs = self.rg.permutation(self.labeled_idxs)
 
         for i in range(0, len(labeled_idxs), self.batch_size):
-            while len(self.pool) < self.batch_size:
+            while len(self.pool) < self.unlabeled_batch_size:
                 self.pool = np.concatenate([self.pool, self.rg.permutation(self.unlabeled_idxs)])
-            unlabeled_idxs, self.pool = np.split(self.pool, [self.batch_size])
+            unlabeled_idxs, self.pool = np.split(self.pool, [self.unlabeled_batch_size])
 
             yield [*labeled_idxs[i : i + self.batch_size].tolist(), *unlabeled_idxs.tolist()]
 

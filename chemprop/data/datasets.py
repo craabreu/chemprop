@@ -896,6 +896,36 @@ class EnsembleDataset(Dataset):
     def __getitem__(self, idx: int) -> tuple[Datum, int]:
         return self.dataset[idx], int(self.folds[idx])
 
+    def shared_batch_size(self, batch_size: int) -> int:
+        """Calculate the number of labeled data to put in a batch so that each member trains on
+        ``batch_size`` of them on average.
+
+        A member does not train on the data that are held out from it, so it trains on only a part
+        of each batch. With this number of labeled data in a batch, a member trains on as many
+        data in a step, and takes as many steps in an epoch, as a model trained alone on the
+        member's training data with batches of size ``batch_size``. Unlabeled data, i.e., data
+        whose targets are all missing, do not count.
+
+        Parameters
+        ----------
+        batch_size : int
+            the number of labeled data that each member should train on in a batch
+
+        Returns
+        -------
+        int
+            the number of labeled data to put in a batch. It is ``batch_size`` if no data are held
+            out.
+        """
+        folds = self.folds[~np.isnan(self.dataset.Y).all(1)]
+        held_out = folds[folds >= 0]
+        if len(held_out) == 0:
+            return batch_size
+
+        n_trained = len(folds) - len(held_out) / len(np.unique(held_out))
+
+        return round(batch_size * len(folds) / n_trained)
+
     @classmethod
     def split(
         cls,
