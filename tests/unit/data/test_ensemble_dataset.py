@@ -6,6 +6,7 @@ import torch
 from chemprop.data import (
     EnsembleDataset,
     EnsembleTrainingBatch,
+    LabeledUnlabeledBatchSampler,
     MoleculeDatapoint,
     MoleculeDataset,
     ReactionDatapoint,
@@ -59,11 +60,24 @@ def test_build_dataloader(dataset, folds):
     assert batch.fold.tolist() == folds[:8].tolist()
 
 
+def test_build_dataloader_batch_sampler(dataset, folds):
+    sampler = LabeledUnlabeledBatchSampler(np.arange(len(dataset)) >= 80, batch_size=8, seed=0)
+
+    dataloader = build_dataloader(EnsembleDataset(dataset, folds), batch_sampler=sampler)
+
+    assert [len(batch.fold) for batch in dataloader] == [16] * 10
+
+
 def ids(ensemble_dataset, fold=None):
     """the identities of the datapoints of an ensemble dataset, optionally those of a single fold"""
     datapoints = ensemble_dataset.dataset.data
 
     return [id(d) for d, f in zip(datapoints, ensemble_dataset.folds) if fold is None or f == fold]
+
+
+def test_from_validation_indices_must_not_overlap(dataset):
+    with pytest.raises(ValueError, match="overlap"):
+        EnsembleDataset.from_validation_indices(dataset, [[0, 1, 2], [2, 3]])
 
 
 def test_split_not_disjoint(dataset):

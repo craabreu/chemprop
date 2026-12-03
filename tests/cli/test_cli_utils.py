@@ -238,3 +238,13 @@ def test_help_shows_version(monkeypatch):
     parser = construct_parser()
     help_text = parser.format_help()
     assert chemprop.__version__ in help_text
+
+
+def test_find_models_in_numerical_order(tmp_path):
+    for i in (10, 2, 1):
+        (tmp_path / f"model_{i}").mkdir()
+        (tmp_path / f"model_{i}" / "best.pt").touch()
+
+    model_paths = find_models([tmp_path])
+
+    assert [path.parent.name for path in model_paths] == ["model_1", "model_2", "model_10"]

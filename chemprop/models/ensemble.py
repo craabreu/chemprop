@@ -96,7 +96,7 @@ class EnsembleMPNN(pl.LightningModule):
 
         unlabeled = np.isnan(train.dataset.Y).all(1)
         sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=32)
-        train_loader = DataLoader(train, batch_sampler=sampler, collate_fn=collate_ensemble_batch)
+        train_loader = build_dataloader(train, batch_sampler=sampler)
         val_loader = build_dataloader(val, shuffle=False)
 
         checkpointing = ModelCheckpoint(monitor="val_loss")

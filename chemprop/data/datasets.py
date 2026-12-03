@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 import logging
-from typing import NamedTuple, TypeAlias
+from typing import NamedTuple, Sequence, TypeAlias
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -957,14 +957,48 @@ class EnsembleDataset(Dataset):
         )
         val_idxs = [labeled[idxs] for idxs in val_idxs]
 
-        folds = np.full(len(dataset), -1)
-        if disjoint:
-            for i, idxs in enumerate(val_idxs):
-                folds[idxs] = i
+        return cls.from_validation_indices(dataset, val_idxs if disjoint else val_idxs[0])
 
-        val_idxs = np.concatenate(val_idxs)
+    @classmethod
+    def from_validation_indices(
+        cls,
+        dataset: MoleculeDataset | ReactionDataset,
+        val_indices: Sequence[int] | Sequence[Sequence[int]],
+    ) -> "tuple[EnsembleDataset, EnsembleDataset]":
+        """Build the training and validation datasets of an ensemble from the indices of its
+        validation data.
+
+        Parameters
+        ----------
+        dataset : MoleculeDataset | ReactionDataset
+            the dataset to split. Any test data must have been removed from it.
+        val_indices : Sequence[int] | Sequence[Sequence[int]]
+            the indices of the validation data. A sequence of indices is a validation set shared
+            by all members, which train on the rest. A sequence of sequences has the validation
+            set of each member, which trains on all other data. An empty sequence gives an empty
+            validation dataset.
+
+        Returns
+        -------
+        tuple[EnsembleDataset, EnsembleDataset]
+            the training and the validation dataset, as returned by :meth:`split`
+
+        Raises
+        ------
+        ValueError
+            if the validation sets of the members overlap
+        """
+        disjoint = len(val_indices) > 0 and np.ndim(val_indices[0]) > 0
+        folds = np.full(len(dataset), -1)
         train_idxs = np.arange(len(dataset))
-        if not disjoint:
+        if disjoint:
+            val_idxs = np.concatenate(val_indices).astype(int)
+            if len(np.unique(val_idxs)) < len(val_idxs):
+                raise ValueError("The validation sets of the members must not overlap!")
+            for i, idxs in enumerate(val_indices):
+                folds[np.asarray(idxs, int)] = i
+        else:
+            val_idxs = np.asarray(val_indices, int)
             train_idxs = np.delete(train_idxs, val_idxs)
 
         return tuple(

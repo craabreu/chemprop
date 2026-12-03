@@ -1,6 +1,7 @@
 from argparse import ArgumentError, ArgumentParser, Namespace
 import logging
 from pathlib import Path
+import re
 import sys
 
 from chemprop.cli.utils import LookupAction
@@ -271,6 +272,10 @@ def validate_common_args(args):
         )
 
 
+def _natural_key(path: Path) -> list:
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", str(path))]
+
+
 def find_models(model_paths: list[Path]):
     collected_model_paths = []
 
@@ -278,7 +283,8 @@ def find_models(model_paths: list[Path]):
         if model_path.suffix in [".ckpt", ".pt"]:
             collected_model_paths.append(model_path)
         elif model_path.is_dir():
-            collected_model_paths.extend(list(model_path.rglob("*.pt")))
+            # in numerical order, so that `model_2` comes before `model_10`
+            collected_model_paths.extend(sorted(model_path.rglob("*.pt"), key=_natural_key))
         else:
             raise ArgumentError(
                 argument=None,

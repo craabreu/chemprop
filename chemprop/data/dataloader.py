@@ -1,6 +1,6 @@
 import logging
 
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Sampler
 
 from chemprop.data.collate import (
     collate_batch,
@@ -36,6 +36,7 @@ def build_dataloader(
     seed: int | None = None,
     shuffle: bool = True,
     drop_last: bool | None = None,
+    batch_sampler: Sampler | None = None,
     **kwargs,
 ):
     r"""Return a :obj:`~torch.utils.data.DataLoader` for :class:`MolGraphDataset`\s
@@ -60,6 +61,10 @@ def build_dataloader(
     drop_last : bool, default=None
         Whether to drop the last batch if it is of size 1 (needed if using batchnorm during training).
         If None, this will be set automatically.
+    batch_sampler : Sampler | None, default=None
+        a sampler of batches of indices, e.g., a :class:`LabeledUnlabeledBatchSampler`. If given,
+        the batch size, class balance, seed, shuffling and dropping of the last batch are those of
+        the sampler and the corresponding arguments are not used.
     """
 
     if class_balance:
@@ -79,6 +84,15 @@ def build_dataloader(
         collate_fn = collate_ensemble_batch
     else:
         collate_fn = collate_batch
+
+    if batch_sampler is not None:
+        return DataLoader(
+            dataset,
+            batch_sampler=batch_sampler,
+            num_workers=num_workers,
+            collate_fn=collate_fn,
+            **kwargs,
+        )
 
     if drop_last is None:
         if len(dataset) % batch_size == 1:
