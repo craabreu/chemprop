@@ -3,8 +3,9 @@ from astartes.utils.warnings import NormalizationWarning
 import numpy as np
 import pytest
 from rdkit import Chem
+from rdkit.Chem.Scaffolds.MurckoScaffold import MurckoScaffoldSmiles
 
-from chemprop.data.splitting import _unpack_astartes_result, make_split_indices
+from chemprop.data.splitting import _unpack_astartes_result, make_fold_indices, make_split_indices
 
 
 @pytest.fixture(params=[["C", "CC", "CCC", "CN", "CCN", "CCCN", "CCCCN", "CO", "CCO", "CCCO"]])
@@ -156,3 +157,51 @@ def test_scaffold(molecule_dataset_with_rings):
     )
 
     assert train[0] == [0, 1, 2]
+
+
+def test_fold_indices_are_disjoint_and_balanced(mols):
+    folds = make_fold_indices(mols[:15], 10, val_size=0.1)
+
+    assert sorted(map(len, folds)) == [1] * 5 + [2] * 5
+    assert sorted(sum(folds, [])) == list(range(15))
+    assert type(folds[0][0]) is int
+
+
+def test_fold_indices_too_many_folds(mols):
+    with pytest.raises(ValueError, match="do not fit"):
+        make_fold_indices(mols, 6, val_size=0.2)
+
+
+def test_fold_indices_too_few_data(mols):
+    with pytest.raises(ValueError, match="Not enough data"):
+        make_fold_indices(mols[:5], 10, val_size=0.1)
+
+
+def test_fold_indices_scaffold_balanced(mols):
+    folds = make_fold_indices(mols, 3, val_size=0.2, split="scaffold_balanced")
+
+    scaffolds = [{MurckoScaffoldSmiles(mol=mols[i]) for i in fold} for fold in folds]
+
+    assert [len(fold) for fold in folds] == [20, 20, 20]
+    assert len(scaffolds[0] | scaffolds[1] | scaffolds[2]) == sum(map(len, scaffolds))
+
+
+def test_fold_indices_scaffold_too_common(mols):
+    """A scaffold shared by 60 of 100 molecules does not fit in a validation set of 20."""
+    mols = [Chem.MolFromSmiles("c1ccccc1" + "C" * i) for i in range(1, 61)] + list(mols[:40])
+
+    with pytest.raises(ValueError, match="Could not draw a validation set"):
+        make_fold_indices(mols, 3, val_size=0.2, split="scaffold_balanced")
+
+
+@pytest.mark.parametrize("split", ["kennard_stone", "kmeans"])
+def test_fold_indices_unsupported_split_type(mols, split):
+    with pytest.raises(ValueError, match="Unsupported split type"):
+        make_fold_indices(mols, 3, split=split)
+
+
+def test_fold_indices_kmeans(mols):
+    """A single set may be drawn with any split type."""
+    (fold,) = make_fold_indices(mols, 1, val_size=0.1, split="kmeans")
+
+    assert len(fold) == 10

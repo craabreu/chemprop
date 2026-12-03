@@ -122,7 +122,7 @@ def test_agreement_on_unlabeled_data_is_added_to_the_loss(members, labeled_data,
     labeled = batch.Y.isfinite().squeeze(1)
     with torch.no_grad():
         preds = torch.stack([member(batch.bmg) for member in members])
-        expected = 0.5 * ensemble.agreement(preds[:, ~labeled]) + sum(
+        expected = 0.5 * ensemble.agreement_loss(preds[:, ~labeled]) + sum(
             supervised_loss(member, batch, labeled & (fold != i))
             for i, member in enumerate(members)
         )
@@ -135,7 +135,8 @@ def test_agreement_on_unlabeled_data_is_added_to_the_loss(members, labeled_data,
 
 def test_agreement_weight_warms_up_linearly(members, labeled_data, unlabeled_data):
     class WeightRecorder(pl.Callback):
-        weights = []
+        def __init__(self):
+            self.weights = []
 
         def on_train_batch_end(self, trainer, *args):
             self.weights.append(trainer.callback_metrics["agreement_weight"].item())
@@ -193,6 +194,25 @@ def test_validation_loss_starts_afresh_each_epoch(members, labeled_data):
     assert results["val_loss_0"] == pytest.approx(expected.item())
 
 
+def test_validation_with_a_loss_function_that_does_not_count_samples(labeled_data):
+    """The Matthews correlation coefficient of a classifier is calculated from confusion matrices."""
+    for i, datapoint in enumerate(labeled_data):
+        datapoint.y = np.array([i % 2], float)
+    predictors = [
+        nn.BinaryClassificationFFN(input_dim=32, criterion=nn.BinaryMCCLoss()) for _ in range(3)
+    ]
+    members = [
+        MPNN(nn.BondMessagePassing(d_h=32), nn.MeanAggregation(), predictor)
+        for predictor in predictors
+    ]
+    dataloader = build_dataloader(labeled_data, np.arange(N_LABELED) % 3, 8)
+
+    trainer = build_trainer(max_epochs=1)
+    trainer.fit(EnsembleMPNN(members), dataloader, dataloader)
+
+    assert {"val_loss", "val_loss_0", "val_loss_1", "val_loss_2"} <= set(trainer.callback_metrics)
+
+
 def test_validation_keeps_input_transforms_off(labeled_data):
     """Like an :class:`MPNN`, an :class:`EnsembleMPNN` validates on data that are already scaled."""
     for datapoint in labeled_data:
@@ -246,10 +266,26 @@ def test_member_trains_alone_afterwards_as_a_fresh_copy_would(members, labeled_d
     assert losses[0] == pytest.approx(losses[1])
 
 
+def test_load_from_checkpoint(members, labeled_data, tmp_path):
+    """The checkpoint of the best epoch gives back the ensemble as it was at that epoch."""
+    dataloader = build_dataloader(labeled_data, np.arange(N_LABELED) % 3, 8)
+    checkpointing = ModelCheckpoint(tmp_path, monitor="val_loss")
+    trainer = build_trainer(max_epochs=3, enable_checkpointing=True, callbacks=[checkpointing])
+    trainer.fit(EnsembleMPNN(members, agreement_weight=0.5), dataloader, dataloader)
+    expected = torch.load(checkpointing.best_model_path, weights_only=False)["state_dict"]
+
+    ensemble = EnsembleMPNN.load_from_checkpoint(checkpointing.best_model_path)
+
+    assert ensemble.agreement_weight == 0.5
+    assert ensemble.state_dict().keys() == expected.keys()
+    for key, value in ensemble.state_dict().items():
+        torch.testing.assert_close(value, expected[key])
+
+
 def test_quick(members, labeled_data, unlabeled_data, tmp_path):
     """Train with both a fold per member and unlabeled data, monitoring the mean validation loss."""
     dataset = MoleculeDataset(labeled_data + unlabeled_data)
-    train_dataset, val_dataset = EnsembleDataset.split(dataset, 3, "disjoint", val_size=0.25)
+    train_dataset, val_dataset = EnsembleDataset.split(dataset, 3, val_size=0.25)
     val_dataset.dataset.normalize_targets(train_dataset.dataset.normalize_targets())
     unlabeled = np.isnan(train_dataset.dataset.Y).all(1)
     sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=8, seed=0)
@@ -268,3 +304,8 @@ def test_quick(members, labeled_data, unlabeled_data, tmp_path):
 
     assert trainer.callback_metrics["val_loss"].isfinite()
     assert list(tmp_path.glob("*.ckpt"))
+
+    test_loader = DataLoader(MoleculeDataset(labeled_data), 8, collate_fn=collate_batch)
+    preds = torch.cat(trainer.predict(ensemble, test_loader))
+
+    assert preds.shape == (N_LABELED, 1)

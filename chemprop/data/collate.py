@@ -98,7 +98,7 @@ def collate_batch(batch: Iterable[Datum]) -> TrainingBatch:
 
 
 class EnsembleTrainingBatch(NamedTuple):
-    batch: TrainingBatch
+    data: TrainingBatch
     fold: Tensor
 
 

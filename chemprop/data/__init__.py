@@ -23,7 +23,6 @@ from .datasets import (
     CuikmolmakerReactionDataset,
     Datum,
     EnsembleDataset,
-    EnsembleValidation,
     MolAtomBondDataset,
     MolAtomBondDatum,
     MoleculeDataset,
@@ -33,7 +32,7 @@ from .datasets import (
 )
 from .molgraph import MolGraph
 from .samplers import ClassBalanceSampler, LabeledUnlabeledBatchSampler, SeededSampler
-from .splitting import SplitType, make_split_indices, split_data_by_indices
+from .splitting import SplitType, make_fold_indices, make_split_indices, split_data_by_indices
 
 __all__ = [
     "BatchMolAtomBondGraph",
@@ -61,13 +60,13 @@ __all__ = [
     "MolAtomBondDataset",
     "MulticomponentDataset",
     "EnsembleDataset",
-    "EnsembleValidation",
     "MolGraphDataset",
     "MolGraph",
     "ClassBalanceSampler",
     "LabeledUnlabeledBatchSampler",
     "SeededSampler",
     "SplitType",
+    "make_fold_indices",
     "make_split_indices",
     "split_data_by_indices",
 ]

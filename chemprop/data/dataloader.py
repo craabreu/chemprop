@@ -50,8 +50,9 @@ def build_dataloader(
         the number of workers used to build batches.
     class_balance : bool, default=False
         Whether to perform class balancing (i.e., use an equal number of positive and negative
-        molecules). Class balance is only available for single task classification datasets. Set
-        shuffle to True in order to get a random subset of the larger class.
+        molecules). Class balance is only available for single task classification datasets and
+        not for an :class:`EnsembleDataset`. Set shuffle to True in order to get a random subset
+        of the larger class.
     seed : int, default=None
         the random seed to use for shuffling (only used when `shuffle` is `True`).
     shuffle : bool, default=True

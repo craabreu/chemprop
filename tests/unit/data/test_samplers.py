@@ -119,28 +119,17 @@ def unlabeled():
     return np.arange(25) >= 17
 
 
-def test_labeled_unlabeled_length(unlabeled):
-    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
-
-    assert len(sampler) == 5
-    assert len(list(sampler)) == 5
-
-
-def test_labeled_unlabeled_epoch_covers_labeled_rows_once(unlabeled):
-    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
-
-    idxs = np.concatenate(list(sampler))
-
-    assert sorted(idxs[~unlabeled[idxs]]) == list(range(17))
-
-
-def test_labeled_unlabeled_fixed_mix(unlabeled):
+def test_labeled_unlabeled_epoch(unlabeled):
+    """An epoch is one pass over the labeled rows, with as many unlabeled rows in each batch."""
     sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
 
     batches = [np.array(batch) for batch in sampler]
+    idxs = np.concatenate(batches)
 
-    assert [unlabeled[batch].sum() for batch in batches] == [4, 4, 4, 4, 4]
+    assert len(sampler) == len(batches) == 5
     assert [(~unlabeled[batch]).sum() for batch in batches] == [4, 4, 4, 4, 1]
+    assert [unlabeled[batch].sum() for batch in batches] == [4, 4, 4, 4, 4]
+    assert sorted(idxs[~unlabeled[idxs]]) == list(range(17))
 
 
 def test_labeled_unlabeled_cycles_unlabeled_rows_across_epochs(unlabeled):
@@ -154,16 +143,13 @@ def test_labeled_unlabeled_cycles_unlabeled_rows_across_epochs(unlabeled):
 
 
 def test_labeled_unlabeled_shuffle(unlabeled):
-    sampler = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
-
-    assert list(sampler) != list(sampler)
-
-
-def test_labeled_unlabeled_fixed_shuffle(unlabeled):
     sampler1 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
     sampler2 = LabeledUnlabeledBatchSampler(unlabeled, batch_size=4, seed=0)
 
-    assert list(sampler1) == list(sampler2)
+    epochs = [list(sampler1), list(sampler1)]
+
+    assert epochs[0] != epochs[1]
+    assert epochs[0] == list(sampler2)
 
 
 @pytest.mark.parametrize("unlabeled", [np.zeros(5, bool), np.ones(5, bool)])

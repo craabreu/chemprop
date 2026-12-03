@@ -1,4 +1,5 @@
 from itertools import chain
+import math
 from typing import Iterator, Optional
 
 import numpy as np
@@ -98,7 +99,7 @@ class LabeledUnlabeledBatchSampler(Sampler):
 
         self.batch_size = batch_size
         self.rg = np.random.default_rng(seed)
-        self.pool = self.unlabeled_idxs[:0]
+        self.pool = np.array([], int)
 
     def __iter__(self) -> Iterator[list[int]]:
         """an iterator over batches of indices to sample."""
@@ -113,4 +114,4 @@ class LabeledUnlabeledBatchSampler(Sampler):
 
     def __len__(self) -> int:
         """the number of batches that will be sampled."""
-        return -(-len(self.labeled_idxs) // self.batch_size)
+        return math.ceil(len(self.labeled_idxs) / self.batch_size)

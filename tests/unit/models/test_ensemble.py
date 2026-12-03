@@ -33,10 +33,16 @@ def test_forward_is_mean_of_members(batch):
     torch.testing.assert_close(ensemble(batch.bmg), expected)
 
 
-def test_predict_step_takes_an_ordinary_batch(batch):
+def test_save_members(batch, tmp_path):
+    """The files are those of an ensemble of separately trained models."""
     ensemble = build_ensemble(nn.RegressionFFN)
 
-    torch.testing.assert_close(ensemble.predict_step(batch, 0), ensemble(batch.bmg))
+    ensemble.save_members(tmp_path, ["y"])
+
+    paths = [tmp_path / f"model_{i}" / "best.pt" for i in range(3)]
+    preds = torch.stack([MPNN.load_from_file(path)(batch.bmg) for path in paths]).mean(0)
+    torch.testing.assert_close(preds, ensemble(batch.bmg))
+    assert torch.load(paths[0], weights_only=False)["output_columns"] == ["y"]
 
 
 def test_agreement_regression():
@@ -45,7 +51,7 @@ def test_agreement_regression():
 
     expected = sum((pred - preds.mean(0)).square().mean() for pred in preds)
 
-    torch.testing.assert_close(ensemble.agreement(preds), expected)
+    torch.testing.assert_close(ensemble.agreement_loss(preds), expected)
 
 
 def test_agreement_binary_classification():
@@ -55,7 +61,7 @@ def test_agreement_binary_classification():
     mean = Bernoulli(logits.sigmoid().mean(0))
     expected = sum(kl_divergence(mean, Bernoulli(logits=x)).mean() for x in logits)
 
-    torch.testing.assert_close(ensemble.agreement(logits), expected)
+    torch.testing.assert_close(ensemble.agreement_loss(logits), expected)
 
 
 def test_agreement_multiclass_classification():
@@ -65,7 +71,7 @@ def test_agreement_multiclass_classification():
     mean = Categorical(logits.softmax(-1).mean(0))
     expected = sum(kl_divergence(mean, Categorical(logits=x)).mean() for x in logits)
 
-    torch.testing.assert_close(ensemble.agreement(logits), expected)
+    torch.testing.assert_close(ensemble.agreement_loss(logits), expected)
 
 
 def test_agreement_pulls_each_member_toward_a_fixed_mean():
@@ -74,15 +80,32 @@ def test_agreement_pulls_each_member_toward_a_fixed_mean():
     ensemble = build_ensemble(nn.BinaryClassificationFFN)
     logits = torch.randn(3, 6, 1, requires_grad=True)
 
-    ensemble.agreement(logits).backward()
+    ensemble.agreement_loss(logits).backward()
 
     probs = logits.detach().sigmoid()
     torch.testing.assert_close(logits.grad, (probs - probs.mean(0)) / 6)
 
 
+def test_load_from_checkpoint_not_strict(tmp_path):
+    ensemble = build_ensemble(nn.RegressionFFN)
+    state_dict = {
+        key: value
+        for key, value in ensemble.state_dict().items()
+        if not key.startswith("members.0.message_passing")
+    }
+    torch.save({"hyper_parameters": ensemble.hparams, "state_dict": state_dict}, tmp_path / "ckpt")
+
+    with pytest.raises(RuntimeError):
+        EnsembleMPNN.load_from_checkpoint(tmp_path / "ckpt")
+    loaded = EnsembleMPNN.load_from_checkpoint(tmp_path / "ckpt", strict=False)
+
+    assert len(loaded.members) == 3
+
+
 @pytest.mark.parametrize(
     "predictors",
     [
+        [],
         [nn.MveFFN(input_dim=32), nn.MveFFN(input_dim=32)],
         [nn.RegressionFFN(input_dim=32), nn.BinaryClassificationFFN(input_dim=32)],
         [nn.RegressionFFN(input_dim=32), nn.RegressionFFN(input_dim=32, n_tasks=2)],
@@ -90,12 +113,18 @@ def test_agreement_pulls_each_member_toward_a_fixed_mean():
             nn.MulticlassClassificationFFN(input_dim=32, n_classes=3),
             nn.MulticlassClassificationFFN(input_dim=32, n_classes=4),
         ],
+        [
+            nn.RegressionFFN(input_dim=32, output_transform=nn.UnscaleTransform([0.0], [1.0])),
+            nn.RegressionFFN(input_dim=32, output_transform=nn.UnscaleTransform([0.0], [2.0])),
+        ],
     ],
     ids=[
+        "no members",
         "unsupported predictor",
         "mixed predictors",
         "mixed numbers of tasks",
         "mixed numbers of classes",
+        "mixed target scalings",
     ],
 )
 def test_invalid_members(predictors):
