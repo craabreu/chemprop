@@ -581,7 +581,7 @@ def main(args: Namespace):
         use_cuikmolmaker_featurization=args.use_cuikmolmaker_featurization,
     )
 
-    train_data, val_data, test_data = build_splits(args, format_kwargs, featurization_kwargs)
+    train_data, val_data, test_data, _ = build_splits(args, format_kwargs, featurization_kwargs)
     train_dset, val_dset, test_dset = build_datasets(args, train_data[0], val_data[0], test_data[0])
 
     input_transforms = normalize_inputs(train_dset, val_dset, args)

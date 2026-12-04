@@ -22,6 +22,7 @@ from rich.table import Column, Table
 import torch
 import torch.nn as nn
 
+from chemprop.callbacks import EnsembleMemberCheckpoint
 from chemprop.cli.common import (
     add_common_args,
     find_models,
@@ -44,6 +45,7 @@ from chemprop.cli.utils import (
 from chemprop.cli.utils.args import uppercase
 from chemprop.conf import LIGHTNING_26_COMPAT_ARGS
 from chemprop.data import (
+    EnsembleDataset,
     LazyReactionDatapoint,
     MolAtomBondDataset,
     MoleculeDataset,
@@ -52,12 +54,13 @@ from chemprop.data import (
     ReactionDatapoint,
     SplitType,
     build_dataloader,
+    make_fold_indices,
     make_split_indices,
     split_data_by_indices,
 )
 from chemprop.data.datasets import _MolGraphDatasetMixin
 from chemprop.featurizers.atom import AtomFeatureMode
-from chemprop.models import MPNN, MolAtomBondMPNN, MulticomponentMPNN, save_model
+from chemprop.models import MPNN, EnsembleMPNN, MolAtomBondMPNN, MulticomponentMPNN, save_model
 from chemprop.nn import (
     AggregationRegistry,
     ChempropMetric,
@@ -1252,6 +1255,7 @@ def build_splits(args, format_kwargs, featurization_kwargs):
                 "num_replicates is fixed to 1 when train, val, test data are supplied in 3 separate files."
             )
         args.num_replicates = 1
+        val_folds = [None]
         train_data = [make_data(args.data_path[0])]
         val_data = [make_data(args.data_path[1])]
         test_data = [make_data(args.data_path[2])]
@@ -1276,7 +1280,7 @@ def build_splits(args, format_kwargs, featurization_kwargs):
             with open(args.splits_file, "rb") as json_file:
                 split_idxss = json.load(json_file)
             train_indices = [parse_indices(d["train"]) for d in split_idxss]
-            val_indices = [parse_indices(d["val"]) if "val" in d else [] for d in split_idxss]
+            val_indices = [parse_val_indices(args, d.get("val", [])) for d in split_idxss]
             test_indices = [parse_indices(d["test"]) if "test" in d else [] for d in split_idxss]
             args.num_replicates = len(split_idxss)
 
@@ -1291,12 +1295,24 @@ def build_splits(args, format_kwargs, featurization_kwargs):
                 else:
                     splitting_mols = [datapoint.mol for datapoint in splitting_data]
 
-            train_indices, val_indices, test_indices = make_split_indices(
-                splitting_mols, args.split, args.split_sizes, args.data_seed, args.num_replicates
-            )
+            if trains_jointly(args):
+                train_indices, val_indices, test_indices = make_ensemble_split_indices(
+                    args, splitting_data, splitting_mols
+                )
+            else:
+                train_indices, val_indices, test_indices = make_split_indices(
+                    splitting_mols,
+                    args.split,
+                    args.split_sizes,
+                    args.data_seed,
+                    args.num_replicates,
+                )
 
+        data_train_indices, data_val_indices, val_folds = gather_validation_sets(
+            args, train_indices, val_indices
+        )
         train_data, val_data, test_data = split_data_by_indices(
-            all_data, train_indices, val_indices, test_indices
+            all_data, data_train_indices, data_val_indices, test_indices
         )
 
         if len(args.data_path) == 2:
@@ -1304,13 +1320,19 @@ def build_splits(args, format_kwargs, featurization_kwargs):
 
     for i_split in range(len(train_data)):
         sizes = [len(train_data[i_split][0]), len(val_data[i_split][0]), len(test_data[i_split][0])]
+        if val_folds[i_split] is not None:  # one validation set per model, within the training data
+            sizes[1] = [len(fold) for fold in val_folds[i_split]]
         logger.info(f"train/val/test split_{i_split} sizes: {sizes}")
 
     if len(args.data_path) < 3:
         splits = [
             {
                 "train": [int(i) for i in train],
-                "val": [int(i) for i in val],
+                "val": (
+                    [[int(i) for i in idxs] for idxs in val]
+                    if args.disjoint_validation
+                    else [int(i) for i in val]
+                ),
                 "test": [int(i) for i in test],
             }
             for train, val, test in zip(train_indices, val_indices, test_indices)
@@ -1319,10 +1341,95 @@ def build_splits(args, format_kwargs, featurization_kwargs):
             json.dump(splits, f)
 
         if args.save_data_splits:
-            save_data_splits(args, train_indices, val_indices, test_indices)
-            save_feat_desc_splits(args, train_indices, val_indices, test_indices)
+            save_data_splits(args, data_train_indices, data_val_indices, test_indices)
+            save_feat_desc_splits(args, data_train_indices, data_val_indices, test_indices)
 
-    return train_data, val_data, test_data
+    return train_data, val_data, test_data, val_folds
+
+
+def parse_val_indices(args, idxs):
+    """parse the validation indices of a split, which are one list per model of the ensemble
+    with ``--disjoint-validation``"""
+    nested = isinstance(idxs, list) and len(idxs) > 0 and isinstance(idxs[0], (list, str))
+    if not args.disjoint_validation:
+        if nested:
+            raise ArgumentError(
+                argument=None,
+                message="The splits file has several lists of validation indices, which needs --disjoint-validation",
+            )
+        return parse_indices(idxs)
+    if not nested or len(idxs) != args.ensemble_size:
+        raise ArgumentError(
+            argument=None,
+            message=f"With --disjoint-validation, the splits file must have one list of validation indices for each of the {args.ensemble_size} models of the ensemble",
+        )
+    return [parse_indices(i) for i in idxs]
+
+
+def make_ensemble_split_indices(args, datapoints, mols):
+    """split the data for an ensemble whose models are trained together
+
+    The data with target values are split as usual, except that each model of the ensemble gets its
+    own validation set with ``--disjoint-validation``, inside the training indices, which are then
+    those of all data outside the test set. The data without target values are used for training
+    only."""
+    labeled = np.array([np.isfinite(d.y).any() for d in datapoints])
+    labeled_idxs, unlabeled_idxs = np.flatnonzero(labeled), np.flatnonzero(~labeled)
+    mols = [mols[i] for i in labeled_idxs]
+    train_size, val_size, test_size = np.array(args.split_sizes) / sum(args.split_sizes)
+    sizes = (train_size + val_size, 0.0, test_size)
+    n_folds = args.ensemble_size if args.disjoint_validation else 1
+
+    train_indices, val_indices, test_indices = [], [], []
+    for seed in range(args.data_seed, args.data_seed + args.num_replicates):
+        if test_size == 0:
+            rest, test = np.arange(len(mols)), []
+        else:
+            (rest,), _, (test,) = make_split_indices(mols, args.split, sizes, seed)
+        if val_size == 0 and not args.disjoint_validation:
+            folds = [[]]
+        else:
+            try:
+                folds = make_fold_indices(
+                    [mols[i] for i in rest], n_folds, val_size / sizes[0], args.split, seed
+                )
+            except ValueError as e:
+                raise ArgumentError(argument=None, message=str(e)) from e
+        rest = labeled_idxs[rest]
+        if args.disjoint_validation:
+            train = rest
+            val = [rest[fold].tolist() for fold in folds]
+        else:
+            train = np.delete(rest, folds[0])
+            val = rest[folds[0]].tolist()
+        train_indices.append(np.concatenate([train, unlabeled_idxs]).tolist())
+        val_indices.append(val)
+        test_indices.append(labeled_idxs[test].tolist())
+
+    return train_indices, val_indices, test_indices
+
+
+def gather_validation_sets(args, train_indices, val_indices):
+    """With ``--disjoint-validation``, the validation sets of the models lie inside the training
+    indices. Return the training indices outside all of them, their union, and the positions in
+    the union of each set. Otherwise, return the indices unchanged and no positions."""
+    if not args.disjoint_validation:
+        return train_indices, val_indices, [None] * len(train_indices)
+
+    trains, unions, folds = [], [], []
+    for train, val in zip(train_indices, val_indices):
+        union = sorted(set().union(*val))
+        if not set(union) <= set(train):
+            raise ArgumentError(
+                argument=None,
+                message="With --disjoint-validation, the validation indices must be among the training indices",
+            )
+        position = {idx: i for i, idx in enumerate(union)}
+        trains.append([idx for idx in train if idx not in position])
+        unions.append(union)
+        folds.append([[position[idx] for idx in idxs] for idxs in val])
+
+    return trains, unions, folds
 
 
 def summarize(
@@ -1893,6 +2000,55 @@ def build_MAB_model(
     )
 
 
+def build_or_load_model(
+    args, model_idx, train_dset, model_paths, output_transform, input_transforms
+):
+    """build a model of the ensemble, or load it from a file, with its own random seed"""
+    torch.manual_seed(torch.seed() if args.pytorch_seed is None else args.pytorch_seed + model_idx)
+
+    if args.checkpoint or args.model_frzn is not None:
+        if isinstance(train_dset, MulticomponentDataset):
+            mpnn_cls = MulticomponentMPNN
+        elif isinstance(train_dset, MolAtomBondDataset):
+            mpnn_cls = MolAtomBondMPNN
+        else:
+            mpnn_cls = MPNN
+
+        model_path = model_paths[model_idx] if args.checkpoint else args.model_frzn
+        model = mpnn_cls.load_from_file(model_path, map_location=torch.device("cpu"))
+
+        if args.checkpoint:
+            model.apply(
+                lambda m: setattr(m, "p", args.dropout) if isinstance(m, torch.nn.Dropout) else None
+            )
+
+        # TODO: model_frzn is deprecated and then remove in v2.2
+        if args.model_frzn or args.freeze_encoder:
+            model.message_passing.apply(lambda module: module.requires_grad_(False))
+            model.message_passing.eval()
+            model.bn.apply(lambda module: module.requires_grad_(False))
+            model.bn.eval()
+            for idx in range(args.frzn_ffn_layers):
+                model.predictor.ffn[idx].requires_grad_(False)
+                model.predictor.ffn[idx + 1].eval()
+    elif isinstance(train_dset, MolAtomBondDataset):
+        model = build_MAB_model(args, train_dset, output_transform, input_transforms)
+    else:
+        model = build_model(args, train_dset, output_transform, input_transforms)
+
+    return model
+
+
+def build_trainer_logger(output_dir):
+    try:
+        return TensorBoardLogger(output_dir, "trainer_logs", default_hp_metric=False)
+    except ModuleNotFoundError as e:
+        logger.warning(
+            f"Unable to import TensorBoardLogger, reverting to CSVLogger (original error: {e})."
+        )
+        return CSVLogger(output_dir, "trainer_logs")
+
+
 def train_model(
     args, train_loader, val_loader, test_loader, output_dir, output_transform, input_transforms
 ):
@@ -1904,64 +2060,18 @@ def train_model(
             )
             args.ensemble_size = len(model_paths)
 
+    model_paths = find_models(args.checkpoint) if args.checkpoint is not None else None
+    deterministic = args.pytorch_seed is not None
     for model_idx in range(args.ensemble_size):
         model_output_dir = output_dir / f"model_{model_idx}"
         model_output_dir.mkdir(exist_ok=True, parents=True)
 
-        if args.pytorch_seed is None:
-            seed = torch.seed()
-            deterministic = False
-        else:
-            seed = args.pytorch_seed + model_idx
-            deterministic = True
-
-        torch.manual_seed(seed)
-
-        if args.checkpoint or args.model_frzn is not None:
-            if isinstance(train_loader.dataset, MulticomponentDataset):
-                mpnn_cls = MulticomponentMPNN
-            elif isinstance(train_loader.dataset, MolAtomBondDataset):
-                mpnn_cls = MolAtomBondMPNN
-            else:
-                mpnn_cls = MPNN
-
-            model_path = model_paths[model_idx] if args.checkpoint else args.model_frzn
-            model = mpnn_cls.load_from_file(model_path, map_location=torch.device("cpu"))
-
-            if args.checkpoint:
-                model.apply(
-                    lambda m: setattr(m, "p", args.dropout)
-                    if isinstance(m, torch.nn.Dropout)
-                    else None
-                )
-
-            # TODO: model_frzn is deprecated and then remove in v2.2
-            if args.model_frzn or args.freeze_encoder:
-                model.message_passing.apply(lambda module: module.requires_grad_(False))
-                model.message_passing.eval()
-                model.bn.apply(lambda module: module.requires_grad_(False))
-                model.bn.eval()
-                for idx in range(args.frzn_ffn_layers):
-                    model.predictor.ffn[idx].requires_grad_(False)
-                    model.predictor.ffn[idx + 1].eval()
-        else:
-            if isinstance(train_loader.dataset, MolAtomBondDataset):
-                model = build_MAB_model(
-                    args, train_loader.dataset, output_transform, input_transforms
-                )
-            else:
-                model = build_model(args, train_loader.dataset, output_transform, input_transforms)
+        model = build_or_load_model(
+            args, model_idx, train_loader.dataset, model_paths, output_transform, input_transforms
+        )
         logger.info(model)
 
-        try:
-            trainer_logger = TensorBoardLogger(
-                model_output_dir, "trainer_logs", default_hp_metric=False
-            )
-        except ModuleNotFoundError as e:
-            logger.warning(
-                f"Unable to import TensorBoardLogger, reverting to CSVLogger (original error: {e})."
-            )
-            trainer_logger = CSVLogger(model_output_dir, "trainer_logs")
+        trainer_logger = build_trainer_logger(model_output_dir)
 
         if isinstance(train_loader.dataset, MolAtomBondDataset):
             if args.tracking_metric == "val_loss":
@@ -2114,6 +2224,143 @@ def train_model(
 
         if args.remove_checkpoints:
             temp_dir.cleanup()
+
+
+def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir):
+    """train the models of an ensemble together, each saved at its own best epoch
+
+    Each model validates on its own part of ``val_dset`` given by ``val_folds``, or on all of it if
+    ``val_folds`` is None, and trains on the other data of ``train_dset`` and ``val_dset``. The data
+    of ``train_dset`` without target values are those of the agreement loss."""
+    if val_dset is None:
+        raise ArgumentError(
+            argument=None,
+            message="--disjoint-validation and --agreement-weight need validation data",
+        )
+    is_labeled = [np.isfinite(d.y).any() for d in train_dset.data]
+    labeled_data = [d for d, labeled in zip(train_dset.data, is_labeled) if labeled]
+    unlabeled_data = [d for d, labeled in zip(train_dset.data, is_labeled) if not labeled]
+    if args.agreement_weight > 0 and not unlabeled_data:
+        raise ArgumentError(
+            argument=None, message="--agreement-weight needs data without target values"
+        )
+    if args.agreement_weight == 0 and unlabeled_data:
+        logger.warning(
+            f"{len(unlabeled_data)} training data without target values are not used, since the agreement weight is 0."
+        )
+        unlabeled_data = []
+
+    def to_dataset(data):
+        return make_dataset(
+            data, args.rxn_mode, args.multi_hot_atom_featurizer_mode, n_workers=args.num_workers
+        )
+
+    labeled = to_dataset(labeled_data + val_dset.data)
+    unlabeled = to_dataset(unlabeled_data) if unlabeled_data else None
+    n_train = len(labeled_data)
+    if val_folds is None:
+        val_indices = [range(n_train, len(labeled))] * args.ensemble_size
+    else:
+        val_indices = [[n_train + i for i in fold] for fold in val_folds]
+    try:
+        data = EnsembleDataset(labeled, val_indices, unlabeled)
+    except (TypeError, ValueError) as e:
+        raise ArgumentError(argument=None, message=str(e)) from e
+    for k in range(data.n_members):
+        logger.info(
+            f"Model {k}: {len(data.train_view(k))} training and {len(data.val_view(k))} validation data"
+        )
+
+    model_paths = None
+    input_transforms = normalize_inputs(labeled, unlabeled, args)
+    output_transforms = [None] * data.n_members
+    if args.task_type == "regression":
+        scalers = data.normalize_targets()
+        output_transforms = [UnscaleTransform.from_standard_scaler(s) for s in scalers]
+
+    if not args.no_cache:
+        logger.info("Caching training and validation datasets...")
+        labeled.cache = True
+        if unlabeled is not None:
+            unlabeled.cache = True
+
+    members = [
+        build_or_load_model(args, k, labeled, model_paths, output_transforms[k], input_transforms)
+        for k in range(data.n_members)
+    ]
+    ensemble = EnsembleMPNN(
+        members,
+        args.agreement_weight,
+        args.agreement_warmup_epochs,
+        args.warmup_epochs,
+        args.init_lr,
+        args.max_lr,
+        args.final_lr,
+    )
+    logger.info(ensemble)
+
+    if args.tracking_metric == "val_loss":
+        T_tracking_metric = members[0].criterion.__class__
+        tracking_metric = "val_loss"
+    else:
+        T_tracking_metric = MetricRegistry[args.tracking_metric]
+        tracking_metric = "val/" + args.tracking_metric
+    monitor_mode = "max" if T_tracking_metric.higher_is_better else "min"
+    if args.epochs == -1:
+        patience = None
+    else:
+        patience = args.patience if args.patience is not None else args.epochs
+    checkpointing = EnsembleMemberCheckpoint(
+        output_dir, patience, args.target_columns, tracking_metric, monitor_mode, args.min_delta
+    )
+
+    trainer = pl.Trainer(
+        logger=build_trainer_logger(output_dir),
+        enable_progress_bar=True,
+        enable_checkpointing=False,
+        accelerator=args.accelerator,
+        devices=1 if args.devices == "auto" else args.devices,
+        max_epochs=args.epochs,
+        callbacks=[checkpointing],
+        gradient_clip_val=args.grad_clip,
+        deterministic=args.pytorch_seed is not None,
+    )
+    # the number of devices asked for is only known once the trainer has parsed it
+    if trainer.num_devices > 1:
+        raise ArgumentError(
+            argument=None,
+            message="--disjoint-validation and --agreement-weight support training on one device only. Use --devices 1.",
+        )
+    trainer.fit(
+        ensemble,
+        data.train_dataloader(
+            args.batch_size,
+            num_workers=args.num_workers,
+            class_balance=args.class_balance,
+            seed=args.data_seed,
+        ),
+        data.val_dataloaders(args.batch_size, args.num_workers),
+    )
+
+    missing = [k for k, epoch in enumerate(checkpointing.best_epochs) if epoch < 0]
+    if missing:
+        raise RuntimeError(
+            f"Models {missing} of the ensemble never improved on their '{tracking_metric}'!"
+        )
+    logger.info(f"Best models saved to '{output_dir}'")
+
+    if test_dset is not None:
+        test_loader = build_dataloader(test_dset, args.batch_size, args.num_workers, shuffle=False)
+        best = [MPNN.load_from_file(path) for path in checkpointing.best_model_paths]
+        predss = trainer.predict(
+            EnsembleMPNN(best), dataloaders=test_loader, **LIGHTNING_26_COMPAT_ARGS
+        )
+        preds = torch.concat(predss, 0)
+        if best[0].predictor.n_targets > 1:
+            preds = preds[..., 0]
+        evaluate_and_save_predictions(
+            preds.numpy(), test_loader, best[0].metrics[:-1], output_dir, args
+        )
 
 
 def evaluate_and_save_predictions(preds, test_loader, metrics, model_output_dir, args):
@@ -2359,7 +2606,7 @@ def main(args):
     )
 
     splits = build_splits(args, format_kwargs, featurization_kwargs)
-    for replicate_idx, (train_data, val_data, test_data) in enumerate(zip(*splits)):
+    for replicate_idx, (train_data, val_data, test_data, val_folds) in enumerate(zip(*splits)):
         if args.num_replicates == 1:
             output_dir = args.output_dir
         else:
@@ -2371,6 +2618,10 @@ def main(args):
 
         if args.save_smiles_splits:
             save_smiles_splits(args, output_dir, train_dset, val_dset, test_dset)
+
+        if trains_jointly(args):
+            train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
+            continue
 
         input_transforms = (None, None, None, None)
         output_transform = (
