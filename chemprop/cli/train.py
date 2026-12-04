@@ -5,6 +5,7 @@ from io import StringIO
 import json
 import logging
 from pathlib import Path
+import re
 import sys
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -2226,6 +2227,11 @@ def train_model(
             temp_dir.cleanup()
 
 
+def _natural_key(path: Path) -> list:
+    """a key to sort paths in numerical order, so that `model_2` comes before `model_10`"""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", str(path))]
+
+
 def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir):
     """train the models of an ensemble together, each saved at its own best epoch
 
@@ -2272,11 +2278,21 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
         )
 
     model_paths = None
-    input_transforms = normalize_inputs(labeled, unlabeled, args)
+    input_transforms = (None, None, None, None)
     output_transforms = [None] * data.n_members
-    if args.task_type == "regression":
-        scalers = data.normalize_targets()
-        output_transforms = [UnscaleTransform.from_standard_scaler(s) for s in scalers]
+    if args.checkpoint is not None:
+        # model `k` continues `model_k`, with the target scaler of its own file
+        model_paths = sorted(find_models(args.checkpoint), key=_natural_key)
+        logger.warning(
+            f"Only the input scalers of {model_paths[0]} are used. It is assumed that all models "
+            "provided have the same input scalings."
+        )
+        load_and_use_pretrained_model_scalers(model_paths[0], labeled, unlabeled)
+    else:
+        input_transforms = normalize_inputs(labeled, unlabeled, args)
+        if args.task_type == "regression":
+            scalers = data.normalize_targets()
+            output_transforms = [UnscaleTransform.from_standard_scaler(s) for s in scalers]
 
     if not args.no_cache:
         logger.info("Caching training and validation datasets...")
@@ -2288,6 +2304,10 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
         build_or_load_model(args, k, labeled, model_paths, output_transforms[k], input_transforms)
         for k in range(data.n_members)
     ]
+    if args.checkpoint is not None and args.task_type == "regression":
+        data.normalize_targets(
+            [member.predictor.output_transform.to_standard_scaler() for member in members]
+        )
     ensemble = EnsembleMPNN(
         members,
         args.agreement_weight,

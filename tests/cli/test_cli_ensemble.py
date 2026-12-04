@@ -4,11 +4,16 @@ agreement on unlabeled data.
 
 from argparse import ArgumentError
 import json
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from chemprop.cli.main import main
+from chemprop.cli.train import _natural_key
+from chemprop.data import EnsembleDataset
+from chemprop.models import MPNN
 
 pytestmark = pytest.mark.CLI
 
@@ -113,6 +118,32 @@ def test_train_agreement(monkeypatch, data_path, tmp_path):
     assert sorted(splits["train"] + splits["val"] + splits["test"]) == list(range(120))
     for i in range(3):
         assert (tmp_path / "out" / f"model_{i}" / "best.pt").exists()
+
+
+def test_train_continues_each_member_from_its_own_model(monkeypatch, data_path, tmp_path):
+    train(monkeypatch, data_path, tmp_path / "a", "--disjoint-validation")
+    scalers = []
+
+    def spy(self, *args):
+        scalers.extend(normalize_targets(self, *args))
+        return scalers
+
+    normalize_targets = EnsembleDataset.normalize_targets
+    monkeypatch.setattr(EnsembleDataset, "normalize_targets", spy)
+    args = ["--disjoint-validation", "--data-seed", "1", "--checkpoint", str(tmp_path / "a")]
+    train(monkeypatch, data_path, tmp_path / "b", *args)
+
+    for k, scaler in enumerate(scalers):  # each member keeps the target scaler of its own model
+        model = MPNN.load_from_file(tmp_path / "a" / f"model_{k}" / "best.pt")
+        np.testing.assert_allclose(
+            scaler.mean_, model.predictor.output_transform.to_standard_scaler().mean_
+        )
+    assert len(scalers) == 3
+
+
+def test_natural_key_orders_models_by_number():
+    paths = [Path(f"model_{i}/best.pt") for i in (10, 2, 1)]
+    assert sorted(paths, key=_natural_key) == [Path(f"model_{i}/best.pt") for i in (1, 2, 10)]
 
 
 def test_hpopt_refuses_ensemble_options(monkeypatch, data_path, tmp_path):
