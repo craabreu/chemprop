@@ -105,6 +105,15 @@ def test_train_disjoint_validation(monkeypatch, data_path, tmp_path):
     assert replayed == splits
 
 
+def test_train_disjoint_validation_sets_may_cover_all_data(monkeypatch, data_path, tmp_path):
+    args = ["--disjoint-validation", "--ensemble-size", "5", "--split-sizes", "0.8", "0.2", "0"]
+    (splits,) = train(monkeypatch, data_path, tmp_path, *args)
+
+    assert sorted(sum(splits["val"], [])) == sorted(splits["train"]) == list(range(100))
+    for i in range(5):
+        assert (tmp_path / f"model_{i}" / "best.pt").exists()
+
+
 def test_train_agreement(monkeypatch, data_path, tmp_path):
     df = pd.read_csv(data_path)
     unlabeled = df.iloc[:20].assign(lipo=float("nan"))

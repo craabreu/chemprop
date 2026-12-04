@@ -1412,8 +1412,8 @@ def make_ensemble_split_indices(args, datapoints, mols):
 
 def gather_validation_sets(args, train_indices, val_indices):
     """With ``--disjoint-validation``, the validation sets of the models lie inside the training
-    indices. Return the training indices outside all of them, their union, and the positions in
-    the union of each set. Otherwise, return the indices unchanged and no positions."""
+    indices. Return the training indices, the union of the validation sets, and the positions in
+    the training indices of each set. Otherwise, return the indices unchanged and no positions."""
     if not args.disjoint_validation:
         return train_indices, val_indices, [None] * len(train_indices)
 
@@ -1425,8 +1425,8 @@ def gather_validation_sets(args, train_indices, val_indices):
                 argument=None,
                 message="With --disjoint-validation, the validation indices must be among the training indices",
             )
-        position = {idx: i for i, idx in enumerate(union)}
-        trains.append([idx for idx in train if idx not in position])
+        position = {idx: i for i, idx in enumerate(train)}
+        trains.append(train)
         unions.append(union)
         folds.append([[position[idx] for idx in idxs] for idxs in val])
 
@@ -2235,15 +2235,16 @@ def _natural_key(path: Path) -> list:
 def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir):
     """train the models of an ensemble together, each saved at its own best epoch
 
-    Each model validates on its own part of ``val_dset`` given by ``val_folds``, or on all of it if
-    ``val_folds`` is None, and trains on the other data of ``train_dset`` and ``val_dset``. The data
-    of ``train_dset`` without target values are those of the agreement loss."""
+    Each model validates on its own part of ``train_dset``, at the positions given by ``val_folds``,
+    or on all of ``val_dset`` if ``val_folds`` is None, and trains on the other labeled data. The
+    other data of ``train_dset`` without target values are those of the agreement loss."""
     if val_dset is None:
         raise ArgumentError(
             argument=None,
             message="--disjoint-validation and --agreement-weight need validation data",
         )
-    is_labeled = [np.isfinite(d.y).any() for d in train_dset.data]
+    in_val = set() if val_folds is None else {i for fold in val_folds for i in fold}
+    is_labeled = [i in in_val or np.isfinite(d.y).any() for i, d in enumerate(train_dset.data)]
     labeled_data = [d for d, labeled in zip(train_dset.data, is_labeled) if labeled]
     unlabeled_data = [d for d, labeled in zip(train_dset.data, is_labeled) if not labeled]
     if args.agreement_weight > 0 and not unlabeled_data:
@@ -2261,13 +2262,15 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
             data, args.rxn_mode, args.multi_hot_atom_featurizer_mode, n_workers=args.num_workers
         )
 
-    labeled = to_dataset(labeled_data + val_dset.data)
-    unlabeled = to_dataset(unlabeled_data) if unlabeled_data else None
-    n_train = len(labeled_data)
     if val_folds is None:
-        val_indices = [range(n_train, len(labeled))] * args.ensemble_size
-    else:
-        val_indices = [[n_train + i for i in fold] for fold in val_folds]
+        n_train = len(labeled_data)
+        labeled_data += val_dset.data
+        val_indices = [range(n_train, len(labeled_data))] * args.ensemble_size
+    else:  # positions among the labeled data
+        position = np.cumsum(is_labeled) - 1
+        val_indices = [position[fold] for fold in val_folds]
+    labeled = to_dataset(labeled_data)
+    unlabeled = to_dataset(unlabeled_data) if unlabeled_data else None
     try:
         data = EnsembleDataset(labeled, val_indices, unlabeled)
     except (TypeError, ValueError) as e:
