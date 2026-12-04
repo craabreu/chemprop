@@ -3,8 +3,9 @@ from astartes.utils.warnings import NormalizationWarning
 import numpy as np
 import pytest
 from rdkit import Chem
+from rdkit.Chem.Scaffolds.MurckoScaffold import MurckoScaffoldSmiles
 
-from chemprop.data.splitting import _unpack_astartes_result, make_split_indices
+from chemprop.data.splitting import _unpack_astartes_result, make_fold_indices, make_split_indices
 
 
 @pytest.fixture(params=[["C", "CC", "CCC", "CN", "CCN", "CCCN", "CCCCN", "CO", "CCO", "CCCO"]])
@@ -156,3 +157,40 @@ def test_scaffold(molecule_dataset_with_rings):
     )
 
     assert train[0] == [0, 1, 2]
+
+
+def test_fold_indices_are_disjoint_and_balanced(mols):
+    folds = make_fold_indices(mols[:15], 10, val_size=0.1)
+
+    assert sorted(map(len, folds)) == [1] * 5 + [2] * 5
+    assert sorted(sum(folds, [])) == list(range(15))
+    assert type(folds[0][0]) is int
+
+
+def test_fold_indices_scaffold_balanced(mols):
+    folds = make_fold_indices(mols, 3, val_size=0.2, split="scaffold_balanced")
+
+    scaffolds = [{MurckoScaffoldSmiles(mol=mols[i]) for i in fold} for fold in folds]
+
+    assert [len(fold) for fold in folds] == [20, 20, 20]
+    assert len(scaffolds[0] | scaffolds[1] | scaffolds[2]) == sum(map(len, scaffolds))
+
+
+# a scaffold shared by 60 of 100 molecules does not fit in a validation set of 20
+COMMON_SCAFFOLD = [Chem.MolFromSmiles("c1ccccc1" + "C" * i) for i in range(1, 61)]
+
+
+@pytest.mark.parametrize(
+    "n_mols, n_folds, kwargs, error",
+    [
+        (100, 6, dict(val_size=0.2), "do not fit"),
+        (5, 10, dict(val_size=0.1), "Not enough data"),
+        (100, 3, dict(split="kennard_stone"), "Unsupported split type"),
+        (100, 3, dict(split="kmeans"), "Unsupported split type"),
+        (40, 3, dict(val_size=0.2, split="scaffold_balanced"), "Could not draw"),
+    ],
+)
+def test_fold_indices_refusals(mols, n_mols, n_folds, kwargs, error):
+    mols = COMMON_SCAFFOLD + list(mols[:n_mols]) if error == "Could not draw" else mols[:n_mols]
+    with pytest.raises(ValueError, match=error):
+        make_fold_indices(mols, n_folds, **kwargs)
