@@ -203,6 +203,23 @@ def add_train_args(parser: ArgumentParser) -> ArgumentParser:
         default=1,
         help="Number of models in ensemble for each splitting of data",
     )
+    parser.add_argument(
+        "--disjoint-validation",
+        action="store_true",
+        help="Train the models of the ensemble together, each with its own validation set of the size given for validation in ``--split-sizes``. A model trains on all labeled data outside its validation set and the test set.",
+    )
+    parser.add_argument(
+        "--agreement-weight",
+        type=float,
+        default=0.0,
+        help="Train the models of the ensemble together and, with this weight in the loss function, to agree on the data without target values, i.e., the rows whose targets are all empty. Each training step takes ``--batch-size`` of these data, in addition to a batch of ``--batch-size`` labeled data per model.",
+    )
+    parser.add_argument(
+        "--agreement-warmup-epochs",
+        type=int,
+        default=5,
+        help="Number of epochs over which the weight of the agreement rises linearly from 0.",
+    )
 
     mp_args = parser.add_argument_group("message passing")
     mp_args.add_argument(
@@ -635,6 +652,11 @@ def _process_ffn_hidden_dims(args: Namespace, hidden_dim_key: str, n_layers_key:
             )
 
 
+def trains_jointly(args) -> bool:
+    """whether the models of the ensemble are trained together, as one model"""
+    return args.disjoint_validation or args.agreement_weight > 0
+
+
 def validate_train_args(args):
     if args.config_path is None and not args.data_path:
         raise ArgumentError(argument=None, message="Data path must be provided for training.")
@@ -701,6 +723,46 @@ def validate_train_args(args):
         raise ArgumentError(
             argument=None,
             message=f"The number of epochs should be higher than the number of epochs during warmup. Got {args.epochs} epochs and {args.warmup_epochs} warmup epochs",
+        )
+
+    if args.agreement_weight < 0:
+        raise ArgumentError(argument=None, message="--agreement-weight must not be negative")
+    if trains_jointly(args):
+        if args.checkpoint is not None:
+            n_models = len(find_models(args.checkpoint))
+            if args.ensemble_size != n_models:
+                logger.warning(
+                    f"The number of models in ensemble for each splitting of data is set to {n_models}."
+                )
+                args.ensemble_size = n_models
+        unsupported = {
+            "an ensemble size below 2": args.ensemble_size < 2,
+            "more than one molecule or reaction per datum": len(args.smiles_columns or [])
+            + len(args.reaction_columns or [])
+            > 1,
+            "atom or bond targets": any(
+                cols is not None
+                for cols in (
+                    args.mol_target_columns,
+                    args.atom_target_columns,
+                    args.bond_target_columns,
+                )
+            ),
+            f"the task type '{args.task_type}'": args.task_type
+            not in ("regression", "classification", "multiclass"),
+            "--use-cuikmolmaker-featurization": args.use_cuikmolmaker_featurization,
+            "--model-frzn": args.model_frzn is not None,
+        }
+        for what, found in unsupported.items():
+            if found:
+                raise ArgumentError(
+                    argument=None,
+                    message=f"--disjoint-validation and --agreement-weight do not support {what}",
+                )
+    if args.disjoint_validation and (len(args.data_path) == 3 or args.splits_column is not None):
+        raise ArgumentError(
+            argument=None,
+            message="--disjoint-validation draws the validation sets itself or takes them from --splits-file, with one list of indices per model under 'val'. It does not support a validation data file or --splits-column.",
         )
 
     local_foundation = False

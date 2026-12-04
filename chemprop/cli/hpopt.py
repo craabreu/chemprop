@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from configargparse import ArgumentParser, Namespace
+from configargparse import ArgumentError, ArgumentParser, Namespace
 from lightning import pytorch as pl
 from lightning.pytorch.callbacks import EarlyStopping
 import numpy as np
@@ -21,6 +21,7 @@ from chemprop.cli.train import (
     normalize_inputs,
     process_train_args,
     save_config,
+    trains_jointly,
     validate_train_args,
 )
 from chemprop.cli.utils.command import Subcommand
@@ -150,6 +151,11 @@ class HpoptSubcommand(Subcommand):
         args = process_hpopt_args(args)
         validate_common_args(args)
         validate_train_args(args)
+        if trains_jointly(args):
+            raise ArgumentError(
+                argument=None,
+                message="--disjoint-validation and --agreement-weight are not supported in hpopt",
+            )
         args.output_dir.mkdir(exist_ok=True, parents=True)
         main(args)
 
