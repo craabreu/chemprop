@@ -159,8 +159,10 @@ def test_scaffold(molecule_dataset_with_rings):
     assert train[0] == [0, 1, 2]
 
 
-def test_fold_indices_are_disjoint_and_balanced(mols):
+def test_fold_indices_are_disjoint_and_balanced(mols, caplog):
     folds = make_fold_indices(mols[:15], 10, val_size=0.1)
+
+    assert "return type" not in caplog.text
 
     assert sorted(map(len, folds)) == [1] * 5 + [2] * 5
     assert sorted(sum(folds, [])) == list(range(15))

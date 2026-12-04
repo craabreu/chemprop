@@ -163,3 +163,10 @@ def test_val_dataloaders_keep_the_given_order(caplog):
     assert "Dropping last batch of size 1" in caplog.text
     with pytest.raises(ValueError, match="member 1"):  # left without validation data
         EnsembleDataset(ens.dataset, [[0, 1], [2]]).val_dataloaders()
+
+
+def test_loaders_keep_a_final_batch_of_one_without_drop_last():
+    ens = EnsembleDataset(make_dataset(np.arange(11.0)[:, None]), [[0, 1, 2], [3, 4, 5]])
+    steps = [batch for batch, _, _ in ens.train_dataloader(batch_size=7, drop_last=False)]
+    assert [len(b.bmg) for b in steps[-1]] == [1, 1]  # 8 training data each
+    assert [len(loader) for loader in ens.val_dataloaders(2, drop_last=False)] == [2, 2]

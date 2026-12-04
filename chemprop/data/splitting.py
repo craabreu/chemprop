@@ -76,6 +76,16 @@ def make_split_indices(
         logger.warning(
             "The return type of make_split_indices has changed in v2.1 - see help(make_split_indices)"
         )
+    return _make_split_indices(mols, split, sizes, seed, num_replicates)
+
+
+def _make_split_indices(
+    mols: Sequence[Chem.Mol] | Sized,
+    split: SplitType | str,
+    sizes: tuple[float, float, float],
+    seed: int,
+    num_replicates: int,
+) -> tuple[list[list[int]], ...]:
     if (num_splits := len(sizes)) != 3:
         raise ValueError(
             f"Specify sizes for train, validation, and test (got {num_splits} values)."
@@ -255,7 +265,9 @@ def make_fold_indices(
             try:
                 with warnings.catch_warnings():  # the half datum makes the split "imperfect"
                     warnings.simplefilter("ignore", ImperfectSplittingWarning)
-                    _, (val,), _ = make_split_indices([mols[j] for j in rest], split, sizes, seed)
+                    _, (val,), _ = _make_split_indices(
+                        [mols[j] for j in rest], split, sizes, seed, 1
+                    )
             except InvalidConfigurationError as e:
                 raise ValueError(
                     f"Could not draw a validation set of {size} data for fold {i} with a {split} "

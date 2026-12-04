@@ -1383,10 +1383,7 @@ def make_ensemble_split_indices(args, datapoints, mols):
 
     train_indices, val_indices, test_indices = [], [], []
     for seed in range(args.data_seed, args.data_seed + args.num_replicates):
-        if test_size == 0:
-            rest, test = np.arange(len(mols)), []
-        else:
-            (rest,), _, (test,) = make_split_indices(mols, args.split, sizes, seed)
+        (rest,), _, (test,) = make_split_indices(mols, args.split, sizes, seed)
         if val_size == 0 and not args.disjoint_validation:
             folds = [[]]
         else:
@@ -2053,6 +2050,7 @@ def build_trainer_logger(output_dir):
 def train_model(
     args, train_loader, val_loader, test_loader, output_dir, output_transform, input_transforms
 ):
+    model_paths = None
     if args.checkpoint is not None:
         model_paths = find_models(args.checkpoint)
         if args.ensemble_size != len(model_paths):
@@ -2061,7 +2059,6 @@ def train_model(
             )
             args.ensemble_size = len(model_paths)
 
-    model_paths = find_models(args.checkpoint) if args.checkpoint is not None else None
     deterministic = args.pytorch_seed is not None
     for model_idx in range(args.ensemble_size):
         model_output_dir = output_dir / f"model_{model_idx}"
@@ -2262,10 +2259,12 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
             data, args.rxn_mode, args.multi_hot_atom_featurizer_mode, n_workers=args.num_workers
         )
 
+    # the input scalers are fit on the training data, or, with one validation set per model, on
+    # all labeled data, since the models share their input scalers
+    fit_data = list(labeled_data)
     if val_folds is None:
-        n_train = len(labeled_data)
         labeled_data += val_dset.data
-        val_indices = [range(n_train, len(labeled_data))] * args.ensemble_size
+        val_indices = [range(len(fit_data), len(labeled_data))] * args.ensemble_size
     else:  # positions among the labeled data
         position = np.cumsum(is_labeled) - 1
         val_indices = [position[fold] for fold in val_folds]
@@ -2292,9 +2291,14 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
         )
         load_and_use_pretrained_model_scalers(model_paths[0], labeled, unlabeled)
     else:
-        input_transforms = normalize_inputs(labeled, unlabeled, args)
+        input_transforms = normalize_inputs(to_dataset(fit_data), labeled, args)
+        if unlabeled is not None:
+            normalize_inputs(to_dataset(fit_data), unlabeled, args)
         if args.task_type == "regression":
-            scalers = data.normalize_targets()
+            try:
+                scalers = data.normalize_targets()
+            except ValueError as e:
+                raise ArgumentError(argument=None, message=str(e)) from e
             output_transforms = [UnscaleTransform.from_standard_scaler(s) for s in scalers]
 
     if not args.no_cache:
@@ -2307,7 +2311,9 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
         build_or_load_model(args, k, labeled, model_paths, output_transforms[k], input_transforms)
         for k in range(data.n_members)
     ]
-    if args.checkpoint is not None and args.task_type == "regression":
+    if args.checkpoint is not None and all(
+        isinstance(member.predictor.output_transform, UnscaleTransform) for member in members
+    ):
         data.normalize_targets(
             [member.predictor.output_transform.to_standard_scaler() for member in members]
         )
@@ -2354,16 +2360,18 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
             argument=None,
             message="--disjoint-validation and --agreement-weight support training on one device only. Use --devices 1.",
         )
-    trainer.fit(
-        ensemble,
-        data.train_dataloader(
-            args.batch_size,
-            num_workers=args.num_workers,
-            class_balance=args.class_balance,
-            seed=args.data_seed,
-        ),
-        data.val_dataloaders(args.batch_size, args.num_workers),
+    try:
+        val_loaders = data.val_dataloaders(args.batch_size, args.num_workers, args.batch_norm)
+    except ValueError as e:
+        raise ArgumentError(argument=None, message=str(e)) from e
+    train_loader = data.train_dataloader(
+        args.batch_size,
+        num_workers=args.num_workers,
+        class_balance=args.class_balance,
+        seed=args.data_seed,
+        drop_last=args.batch_norm,
     )
+    trainer.fit(ensemble, train_loader, val_loaders)
 
     missing = [k for k, epoch in enumerate(checkpointing.best_epochs) if epoch < 0]
     if missing:
@@ -2373,7 +2381,9 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
     logger.info(f"Best models saved to '{output_dir}'")
 
     if test_dset is not None:
-        test_loader = build_dataloader(test_dset, args.batch_size, args.num_workers, shuffle=False)
+        test_loader = build_dataloader(
+            test_dset, args.batch_size, args.num_workers, shuffle=False, drop_last=False
+        )
         best = [MPNN.load_from_file(path) for path in checkpointing.best_model_paths]
         predss = trainer.predict(
             EnsembleMPNN(best), dataloaders=test_loader, **LIGHTNING_26_COMPAT_ARGS

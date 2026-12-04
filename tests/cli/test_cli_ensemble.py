@@ -11,9 +11,10 @@ import pandas as pd
 import pytest
 
 from chemprop.cli.main import main
-from chemprop.cli.train import _natural_key
+from chemprop.cli.train import _natural_key, normalize_inputs
 from chemprop.data import EnsembleDataset
-from chemprop.models import MPNN
+from chemprop.models import MPNN, save_model
+from chemprop.nn import BondMessagePassing, MeanAggregation, RegressionFFN
 
 pytestmark = pytest.mark.CLI
 
@@ -45,6 +46,7 @@ def train(monkeypatch, data_path, save_dir, *extra_args):
         ["--agreement-weight", "-1.0"],
         ["--agreement-weight", "1.0"],
         ["--disjoint-validation", "--split-sizes", "0.9", "0", "0.1"],
+        ["--disjoint-validation", "--split-sizes", "0.89", "0.01", "0.1", "--batch-norm"],
     ],
     ids=[
         "one member",
@@ -54,6 +56,7 @@ def train(monkeypatch, data_path, save_dir, *extra_args):
         "negative weight",
         "no unlabeled data",
         "no validation data",
+        "validation data dropped",
     ],
 )
 def test_train_ensemble_refusals(monkeypatch, data_path, tmp_path, args):
@@ -119,8 +122,17 @@ def test_train_agreement(monkeypatch, data_path, tmp_path):
     unlabeled = df.iloc[:20].assign(lipo=float("nan"))
     pd.concat([df, unlabeled]).to_csv(tmp_path / "data.csv", index=False)
 
+    fit_sizes = []
+
+    def spy(train_dset, val_dset, args):
+        fit_sizes.append(len(train_dset))
+        return normalize_inputs(train_dset, val_dset, args)
+
+    monkeypatch.setattr("chemprop.cli.train.normalize_inputs", spy)
     args = ["--agreement-weight", "1.0", "--batch-size", "16"]
     (splits,) = train(monkeypatch, str(tmp_path / "data.csv"), tmp_path / "out", *args)
+
+    assert set(fit_sizes) == {80}  # inputs are scaled with the training data only
 
     assert set(range(100, 120)) <= set(splits["train"])
     assert [len(splits[key]) for key in ("train", "val", "test")] == [100, 10, 10]
@@ -148,6 +160,24 @@ def test_train_continues_each_member_from_its_own_model(monkeypatch, data_path, 
             scaler.mean_, model.predictor.output_transform.to_standard_scaler().mean_
         )
     assert len(scalers) == 3
+
+
+def test_train_continues_from_models_without_target_scaling(monkeypatch, data_path, tmp_path):
+    for k in range(3):
+        (tmp_path / "a" / f"model_{k}").mkdir(parents=True)
+        model = MPNN(BondMessagePassing(d_h=32), MeanAggregation(), RegressionFFN(input_dim=32))
+        save_model(tmp_path / "a" / f"model_{k}" / "best.pt", model)
+
+    train(
+        monkeypatch,
+        data_path,
+        tmp_path / "b",
+        "--disjoint-validation",
+        "--checkpoint",
+        str(tmp_path / "a"),
+    )
+
+    assert (tmp_path / "b" / "model_2" / "best.pt").exists()
 
 
 def test_natural_key_orders_models_by_number():
