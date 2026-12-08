@@ -150,6 +150,25 @@ Ensembling
 
 To train an ensemble, specify the number of models in the ensemble with :code:`--ensemble-size <n>` (default 1).
 
+By default, the models are trained one after another on the same training and validation data. Two options train them together instead:
+
+ * :code:`--disjoint-validation` gives each model its own validation set, which does not overlap with those of the other models and has the size given for validation in :code:`--split-sizes`. A model trains on all labeled data outside its own validation set and the test set.
+ * :code:`--agreement-weight <w>` adds a term with weight :code:`w` to the loss function that trains the models to agree in their predictions for unlabeled data, i.e., the rows of the input file whose target values are all empty. Each training step adds a batch of :code:`--batch-size` unlabeled data to the batch of each model. The weight rises linearly from zero over the first :code:`--agreement-warmup-epochs <n>` epochs (default 5). Unlabeled data are not split: they are all used for training, even with :code:`--split scaffold_balanced`, so unlabeled molecules may share a scaffold with the test set.
+
+.. code-block::
+
+    chemprop train -i data.csv -t regression --ensemble-size 5 --disjoint-validation --agreement-weight 0.1
+
+Each model is saved as :code:`model_<k>/best.pt` at its own best epoch of :code:`--tracking-metric`. After :code:`--patience` epochs without improvement, a model is no longer saved, and training stops once this is the case for every model. The training logs and the test predictions, those of the mean of the models, are written once, next to the models. To continue training with :code:`--checkpoint <dir>`, model :code:`k` starts from :code:`model_<k>`, and the number of models found sets the size of the ensemble.
+
+.. note::
+    The targets of each model are scaled with the statistics of its own training data. The models share their input scalers, which are fit on the labeled training data, or, with :code:`--disjoint-validation`, on all labeled data outside the test set.
+
+.. note::
+    With :code:`--disjoint-validation`, :code:`splits.json` records the validation sets as one list of indices per model under :code:`val`, inside :code:`train`, and :code:`--splits-file` reads them back in this format. :code:`--save-smiles-splits` and :code:`--save-data-splits` write the union of the validation sets as the validation data, and all data outside the test set as the training data.
+
+These options train on one device only, which is what the default :code:`--devices auto` then means. They are available for the :code:`regression`, :code:`classification` and :code:`multiclass` task types, and not for multicomponent or atom/bond-level data, with :code:`--use-cuikmolmaker-featurization`, or in :code:`chemprop hpopt`.
+
 Hyperparameters
 ---------------
 

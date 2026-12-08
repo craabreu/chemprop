@@ -2,9 +2,12 @@ from collections.abc import Iterable, Sequence, Sized
 import copy
 from enum import auto
 import logging
+import warnings
 
 from astartes import train_test_split, train_val_test_split
 from astartes.molecules import train_test_split_molecules, train_val_test_split_molecules
+from astartes.utils.exceptions import InvalidConfigurationError
+from astartes.utils.warnings import ImperfectSplittingWarning
 import numpy as np
 from rdkit import Chem
 
@@ -73,6 +76,16 @@ def make_split_indices(
         logger.warning(
             "The return type of make_split_indices has changed in v2.1 - see help(make_split_indices)"
         )
+    return _make_split_indices(mols, split, sizes, seed, num_replicates)
+
+
+def _make_split_indices(
+    mols: Sequence[Chem.Mol] | Sized,
+    split: SplitType | str,
+    sizes: tuple[float, float, float],
+    seed: int,
+    num_replicates: int,
+) -> tuple[list[list[int]], ...]:
     if (num_splits := len(sizes)) != 3:
         raise ValueError(
             f"Specify sizes for train, validation, and test (got {num_splits} values)."
@@ -178,6 +191,93 @@ def make_split_indices(
         test_replicates.append(test)
         astartes_kwargs["random_state"] += 1
     return train_replicates, val_replicates, test_replicates
+
+
+def make_fold_indices(
+    mols: Sequence[Chem.Mol] | Sequence[int],
+    n_folds: int,
+    val_size: float = 0.1,
+    split: SplitType | str = "random",
+    seed: int = 0,
+) -> list[list[int]]:
+    """Draws disjoint validation sets, e.g., one for each member of an ensemble.
+
+    Parameters
+    ----------
+    mols : Sequence[Chem.Mol] | Sequence[int]
+        Sequence of RDKit molecules to draw the validation sets from, or any sequence with one item
+        per datum if using random splitting. Any test data must have been removed from it.
+    n_folds : int
+        The number of validation sets
+    val_size : float, optional
+        The proportion of the data in each validation set, by default 0.1. The sizes of the
+        validation sets of a random split differ by at most one datum.
+    split : SplitType | str, optional
+        Split type used to draw each validation set from the data that are not yet in one, by
+        default "random"
+    seed : int, optional
+        The random seed passed to astartes, by default 0
+
+    Returns
+    -------
+    list[list[int]]
+        The indexes of the data in each validation set
+
+    Raises
+    ------
+    ValueError
+        The validation sets do not fit in the data
+    ValueError
+        Split type not supported for more than one validation set
+    ValueError
+        Not enough data to give each validation set a datum
+    ValueError
+        A validation set could not be drawn, e.g., because a scaffold is too common to fit in it
+    """
+    split = SplitType.get(split)
+    if n_folds * val_size > 1 + 1e-8:
+        raise ValueError(
+            f"{n_folds} disjoint validation sets of size {val_size} do not fit in the data!"
+        )
+    # k-means keeps clusters whole, so sets drawn one after another differ widely in size.
+    # Kennard-Stone is untested for more than one set.
+    if n_folds > 1 and split in (SplitType.KENNARD_STONE, SplitType.KMEANS):
+        raise ValueError(f"Unsupported split type for disjoint validation sets: {split}")
+    n_val = round(n_folds * val_size * len(mols))
+    if n_val < n_folds:
+        raise ValueError(
+            f"Not enough data for {n_folds} validation set(s) of size {val_size}. Got {len(mols)} data."
+        )
+
+    # astartes rounds the size of a validation set down in a split by scaffolds or clusters and
+    # up in the others, so half a datum is added to or taken from the requested size to get it
+    # exactly
+    half = 0.5 if split in (SplitType.SCAFFOLD_BALANCED, SplitType.KMEANS) else -0.5
+    rest = np.arange(len(mols))
+    folds = []
+    for i in range(n_folds):
+        size = round(n_val / (n_folds - i))
+        if size >= len(rest):
+            idxs, rest = rest, np.array([], int)
+        else:
+            fraction = (size + half) / len(rest)
+            sizes = (1 - fraction, fraction, 0.0)
+            try:
+                with warnings.catch_warnings():  # the half datum makes the split "imperfect"
+                    warnings.simplefilter("ignore", ImperfectSplittingWarning)
+                    _, (val,), _ = _make_split_indices(
+                        [mols[j] for j in rest], split, sizes, seed, 1
+                    )
+            except InvalidConfigurationError as e:
+                raise ValueError(
+                    f"Could not draw a validation set of {size} data for fold {i} with a {split} "
+                    "split! A scaffold may be too common to fit in the set."
+                ) from e
+            idxs, rest = rest[val], np.delete(rest, val)
+        n_val -= len(idxs)
+        folds.append(idxs.tolist())
+
+    return folds
 
 
 def _unpack_astartes_result(

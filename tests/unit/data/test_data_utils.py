@@ -3,8 +3,9 @@ from astartes.utils.warnings import NormalizationWarning
 import numpy as np
 import pytest
 from rdkit import Chem
+from rdkit.Chem.Scaffolds.MurckoScaffold import MurckoScaffoldSmiles
 
-from chemprop.data.splitting import _unpack_astartes_result, make_split_indices
+from chemprop.data.splitting import _unpack_astartes_result, make_fold_indices, make_split_indices
 
 
 @pytest.fixture(params=[["C", "CC", "CCC", "CN", "CCN", "CCCN", "CCCCN", "CO", "CCO", "CCCO"]])
@@ -156,3 +157,43 @@ def test_scaffold(molecule_dataset_with_rings):
     )
 
     assert train[0] == [0, 1, 2]
+
+
+def test_fold_indices_are_disjoint_and_balanced(mols, caplog):
+    folds = make_fold_indices(mols[:15], 10, val_size=0.1)
+
+    assert "return type" not in caplog.text
+
+    assert sorted(map(len, folds)) == [1] * 5 + [2] * 5
+    assert sorted(sum(folds, [])) == list(range(15))
+    assert type(folds[0][0]) is int
+
+
+def test_fold_indices_scaffold_balanced(mols):
+    folds = make_fold_indices(mols, 3, val_size=0.2, split="scaffold_balanced")
+
+    scaffolds = [{MurckoScaffoldSmiles(mol=mols[i]) for i in fold} for fold in folds]
+
+    assert [len(fold) for fold in folds] == [20, 20, 20]
+    assert len(scaffolds[0] | scaffolds[1] | scaffolds[2]) == sum(map(len, scaffolds))
+
+
+@pytest.mark.parametrize(
+    "n_mols, n_folds, kwargs, error",
+    [
+        (100, 6, dict(val_size=0.2), "do not fit"),
+        (5, 10, dict(val_size=0.1), "Not enough data"),
+        (100, 3, dict(split="kennard_stone"), "Unsupported split type"),
+        (100, 3, dict(split="kmeans"), "Unsupported split type"),
+    ],
+)
+def test_fold_indices_refusals(mols, n_mols, n_folds, kwargs, error):
+    with pytest.raises(ValueError, match=error):
+        make_fold_indices(mols[:n_mols], n_folds, **kwargs)
+
+
+def test_fold_indices_refuse_a_scaffold_too_common_for_a_validation_set(mols):
+    # 60 of these 100 molecules share a scaffold, too many for a validation set of 20
+    common = [Chem.MolFromSmiles("c1ccccc1" + "C" * i) for i in range(1, 61)]
+    with pytest.raises(ValueError, match="Could not draw"):
+        make_fold_indices(common + list(mols[:40]), 3, val_size=0.2, split="scaffold_balanced")

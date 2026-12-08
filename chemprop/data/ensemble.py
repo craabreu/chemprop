@@ -167,6 +167,7 @@ class EnsembleDataset:
         num_workers: int = 0,
         class_balance: bool = False,
         seed: int | None = None,
+        drop_last: bool | None = None,
     ) -> CombinedLoader:
         """Build the training dataloader of the ensemble.
 
@@ -175,8 +176,8 @@ class EnsembleDataset:
         ``unlabeled_batch_size`` unlabeled data if there are any. An epoch is a pass over the
         largest training set of a member, so the members with less training data start a new pass
         before the epoch ends. The unlabeled data are cycled: a pass over them continues into the
-        next epoch. Each dataloader is built with :func:`~chemprop.data.build_dataloader`, which
-        drops a final batch of a single datum.
+        next epoch. Each dataloader is built with :func:`~chemprop.data.build_dataloader`, which by
+        default drops a final batch of a single datum.
 
         Parameters
         ----------
@@ -192,6 +193,10 @@ class EnsembleDataset:
         seed : int | None, default=None
             the random seed for shuffling. Member ``k`` uses ``seed + k`` and the unlabeled data
             ``seed + n_members``. If ``None``, the data are shuffled with the global random state.
+        drop_last : bool | None, default=None
+            whether to drop the final batch of each member's dataloader if it is incomplete (see
+            :func:`~chemprop.data.build_dataloader`). The unlabeled data are not affected: their
+            final batch is dropped only if it has a single datum and is not the only batch.
 
         Returns
         -------
@@ -203,7 +208,14 @@ class EnsembleDataset:
             return None if seed is None else seed + i
 
         loaders = [
-            build_dataloader(self.train_view(k), batch_size, num_workers, class_balance, seed_of(k))
+            build_dataloader(
+                self.train_view(k),
+                batch_size,
+                num_workers,
+                class_balance,
+                seed_of(k),
+                drop_last=drop_last,
+            )
             for k in range(self.n_members)
         ]
         if self.unlabeled is not None:
@@ -218,9 +230,12 @@ class EnsembleDataset:
 
         return CombinedLoader(loaders, mode="max_size_cycle")
 
-    def val_dataloaders(self, batch_size: int = 64, num_workers: int = 0) -> list[DataLoader]:
+    def val_dataloaders(
+        self, batch_size: int = 64, num_workers: int = 0, drop_last: bool | None = None
+    ) -> list[DataLoader]:
         """Build the validation dataloaders of the ensemble, one for each member, with
-        :func:`~chemprop.data.build_dataloader`, which drops a final batch of a single datum.
+        :func:`~chemprop.data.build_dataloader`, which by default drops a final batch of a single
+        datum.
 
         Parameters
         ----------
@@ -228,6 +243,9 @@ class EnsembleDataset:
             the batch size
         num_workers : int, default=0
             the number of workers used to build batches
+        drop_last : bool | None, default=None
+            whether to drop the final batch of each dataloader if it is incomplete (see
+            :func:`~chemprop.data.build_dataloader`)
 
         Returns
         -------
@@ -240,10 +258,12 @@ class EnsembleDataset:
             if a member would be left without validation data
         """
         for k, idxs in enumerate(self._val_idxs):
-            if len(idxs) == 1 and batch_size > 1:
-                raise ValueError(f"The single validation datum of member {k} would be dropped!")
+            if len(idxs) < batch_size and (drop_last or (drop_last is None and len(idxs) == 1)):
+                raise ValueError(f"The validation data of member {k} would be dropped!")
         return [
-            build_dataloader(self.val_view(k), batch_size, num_workers, shuffle=False)
+            build_dataloader(
+                self.val_view(k), batch_size, num_workers, shuffle=False, drop_last=drop_last
+            )
             for k in range(self.n_members)
         ]
 

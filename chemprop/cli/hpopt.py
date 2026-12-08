@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from configargparse import ArgumentParser, Namespace
+from configargparse import ArgumentError, ArgumentParser, Namespace
 from lightning import pytorch as pl
 from lightning.pytorch.callbacks import EarlyStopping
 import numpy as np
@@ -21,6 +21,7 @@ from chemprop.cli.train import (
     normalize_inputs,
     process_train_args,
     save_config,
+    trains_jointly,
     validate_train_args,
 )
 from chemprop.cli.utils.command import Subcommand
@@ -275,6 +276,12 @@ def add_hpopt_args(parser: ArgumentParser) -> ArgumentParser:
 
 
 def process_hpopt_args(args: Namespace) -> Namespace:
+    if trains_jointly(args):
+        raise ArgumentError(
+            argument=None,
+            message="--disjoint-validation and --agreement-weight are not supported in hpopt",
+        )
+
     if args.hpopt_save_dir is None:
         args.hpopt_save_dir = Path(f"chemprop_hpopt/{args.data_path[0].stem}")
 
@@ -575,7 +582,7 @@ def main(args: Namespace):
         use_cuikmolmaker_featurization=args.use_cuikmolmaker_featurization,
     )
 
-    train_data, val_data, test_data = build_splits(args, format_kwargs, featurization_kwargs)
+    train_data, val_data, test_data, _ = build_splits(args, format_kwargs, featurization_kwargs)
     train_dset, val_dset, test_dset = build_datasets(args, train_data[0], val_data[0], test_data[0])
 
     input_transforms = normalize_inputs(train_dset, val_dset, args)
