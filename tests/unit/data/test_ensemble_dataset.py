@@ -170,3 +170,10 @@ def test_loaders_keep_a_final_batch_of_one_without_drop_last():
     steps = [batch for batch, _, _ in ens.train_dataloader(batch_size=7, drop_last=False)]
     assert [len(b.bmg) for b in steps[-1]] == [1, 1]  # 8 training data each
     assert [len(loader) for loader in ens.val_dataloaders(2, drop_last=False)] == [2, 2]
+
+
+def test_drop_last_leaves_the_unlabeled_data_alone():
+    unlabeled = make_dataset(smis=SMIS[:2])  # fewer than a batch
+    ens = EnsembleDataset(make_dataset(np.arange(11.0)[:, None]), VAL_INDICES, unlabeled)
+    steps = [batch for batch, _, _ in ens.train_dataloader(3, 4, drop_last=True)]
+    assert [len(step[3][0]) for step in steps] == [2, 2, 2]

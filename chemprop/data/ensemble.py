@@ -194,8 +194,9 @@ class EnsembleDataset:
             the random seed for shuffling. Member ``k`` uses ``seed + k`` and the unlabeled data
             ``seed + n_members``. If ``None``, the data are shuffled with the global random state.
         drop_last : bool | None, default=None
-            whether to drop the final batch of each dataloader if it is incomplete (see
-            :func:`~chemprop.data.build_dataloader`)
+            whether to drop the final batch of each member's dataloader if it is incomplete (see
+            :func:`~chemprop.data.build_dataloader`). The unlabeled data are not affected: their
+            final batch is dropped only if it has a single datum and is not the only batch.
 
         Returns
         -------
@@ -257,12 +258,7 @@ class EnsembleDataset:
             if a member would be left without validation data
         """
         for k, idxs in enumerate(self._val_idxs):
-            if (
-                drop_last is None
-                and len(idxs) == 1 < batch_size
-                or drop_last
-                and len(idxs) < batch_size
-            ):
+            if len(idxs) < batch_size and (drop_last or (drop_last is None and len(idxs) == 1)):
                 raise ValueError(f"The validation data of member {k} would be dropped!")
         return [
             build_dataloader(

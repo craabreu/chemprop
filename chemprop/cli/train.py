@@ -656,7 +656,7 @@ def _process_ffn_hidden_dims(args: Namespace, hidden_dim_key: str, n_layers_key:
             )
 
 
-def trains_jointly(args) -> bool:
+def trains_jointly(args: Namespace) -> bool:
     """whether the models of the ensemble are trained together, as one model"""
     return args.disjoint_validation or args.agreement_weight > 0
 
@@ -731,6 +731,8 @@ def validate_train_args(args):
 
     if args.agreement_weight < 0:
         raise ArgumentError(argument=None, message="--agreement-weight must not be negative")
+    if args.agreement_warmup_epochs < 0:
+        raise ArgumentError(argument=None, message="--agreement-warmup-epochs must not be negative")
     if trains_jointly(args):
         if args.checkpoint is not None:
             n_models = len(find_models(args.checkpoint))
@@ -739,35 +741,37 @@ def validate_train_args(args):
                     f"The number of models in ensemble for each splitting of data is set to {n_models}."
                 )
                 args.ensemble_size = n_models
-        unsupported = {
-            "an ensemble size below 2": args.ensemble_size < 2,
-            "more than one molecule or reaction per datum": len(args.smiles_columns or [])
-            + len(args.reaction_columns or [])
-            > 1,
-            "atom or bond targets": any(
-                cols is not None
-                for cols in (
-                    args.mol_target_columns,
-                    args.atom_target_columns,
-                    args.bond_target_columns,
-                )
-            ),
-            f"the task type '{args.task_type}'": args.task_type
-            not in ("regression", "classification", "multiclass"),
-            "--use-cuikmolmaker-featurization": args.use_cuikmolmaker_featurization,
-            "--model-frzn": args.model_frzn is not None,
-        }
-        for what, found in unsupported.items():
+        n_components = len(args.smiles_columns or []) + len(args.reaction_columns or [])
+        mab_targets = (args.mol_target_columns, args.atom_target_columns, args.bond_target_columns)
+        task_types = ("regression", "classification", "multiclass")
+        for found, what in (
+            (args.ensemble_size < 2, "an ensemble size below 2"),
+            (n_components > 1, "more than one molecule or reaction per datum"),
+            (any(cols is not None for cols in mab_targets), "atom or bond targets"),
+            (args.task_type not in task_types, f"the task type '{args.task_type}'"),
+            (args.use_cuikmolmaker_featurization, "--use-cuikmolmaker-featurization"),
+            (args.model_frzn is not None, "--model-frzn"),
+        ):
             if found:
                 raise ArgumentError(
                     argument=None,
                     message=f"--disjoint-validation and --agreement-weight do not support {what}",
                 )
-    if args.disjoint_validation and (len(args.data_path) == 3 or args.splits_column is not None):
-        raise ArgumentError(
-            argument=None,
-            message="--disjoint-validation draws the validation sets itself or takes them from --splits-file, with one list of indices per model under 'val'. It does not support a validation data file or --splits-column.",
+        draws_splits = (
+            len(args.data_path) < 3 and args.splits_file is None and args.splits_column is None
         )
+        if draws_splits and args.split_sizes[1] == 0:
+            raise ArgumentError(
+                argument=None,
+                message="--disjoint-validation and --agreement-weight need validation data",
+            )
+        if args.disjoint_validation and (
+            len(args.data_path) == 3 or args.splits_column is not None
+        ):
+            raise ArgumentError(
+                argument=None,
+                message="--disjoint-validation draws the validation sets itself or takes them from --splits-file, with one list of indices per model under 'val'. It does not support a validation data file or --splits-column.",
+            )
 
     local_foundation = False
     if (fm_name := args.from_foundation) is not None:
@@ -1309,11 +1313,9 @@ def build_splits(args, format_kwargs, featurization_kwargs):
                     args.num_replicates,
                 )
 
-        data_train_indices, data_val_indices, val_folds = gather_validation_sets(
-            args, train_indices, val_indices
-        )
+        data_val_indices, val_folds = gather_validation_sets(args, train_indices, val_indices)
         train_data, val_data, test_data = split_data_by_indices(
-            all_data, data_train_indices, data_val_indices, test_indices
+            all_data, train_indices, data_val_indices, test_indices
         )
 
         if len(args.data_path) == 2:
@@ -1342,8 +1344,8 @@ def build_splits(args, format_kwargs, featurization_kwargs):
             json.dump(splits, f)
 
         if args.save_data_splits:
-            save_data_splits(args, data_train_indices, data_val_indices, test_indices)
-            save_feat_desc_splits(args, data_train_indices, data_val_indices, test_indices)
+            save_data_splits(args, train_indices, data_val_indices, test_indices)
+            save_feat_desc_splits(args, train_indices, data_val_indices, test_indices)
 
     return train_data, val_data, test_data, val_folds
 
@@ -1377,57 +1379,57 @@ def make_ensemble_split_indices(args, datapoints, mols):
     labeled = np.array([np.isfinite(d.y).any() for d in datapoints])
     labeled_idxs, unlabeled_idxs = np.flatnonzero(labeled), np.flatnonzero(~labeled)
     mols = [mols[i] for i in labeled_idxs]
-    train_size, val_size, test_size = np.array(args.split_sizes) / sum(args.split_sizes)
-    sizes = (train_size + val_size, 0.0, test_size)
-    n_folds = args.ensemble_size if args.disjoint_validation else 1
 
-    train_indices, val_indices, test_indices = [], [], []
-    for seed in range(args.data_seed, args.data_seed + args.num_replicates):
-        (rest,), _, (test,) = make_split_indices(mols, args.split, sizes, seed)
-        if val_size == 0 and not args.disjoint_validation:
-            folds = [[]]
-        else:
-            try:
-                folds = make_fold_indices(
-                    [mols[i] for i in rest], n_folds, val_size / sizes[0], args.split, seed
-                )
-            except ValueError as e:
-                raise ArgumentError(argument=None, message=str(e)) from e
-        rest = labeled_idxs[rest]
-        if args.disjoint_validation:
-            train = rest
-            val = [rest[fold].tolist() for fold in folds]
-        else:
-            train = np.delete(rest, folds[0])
-            val = rest[folds[0]].tolist()
-        train_indices.append(np.concatenate([train, unlabeled_idxs]).tolist())
-        val_indices.append(val)
-        test_indices.append(labeled_idxs[test].tolist())
+    if args.disjoint_validation:
+        _, val_size, test_size = np.array(args.split_sizes) / sum(args.split_sizes)
+        sizes = (1 - test_size, 0.0, test_size)
+        trains, _, tests = make_split_indices(
+            mols, args.split, sizes, args.data_seed, args.num_replicates
+        )
+        seeds = range(args.data_seed, args.data_seed + args.num_replicates)
+        val_indices = []
+        for seed, train in zip(seeds, trains):
+            folds = make_fold_indices(
+                [mols[i] for i in train], args.ensemble_size, val_size / sizes[0], args.split, seed
+            )
+            val_indices.append([labeled_idxs[train][fold].tolist() for fold in folds])
+    else:
+        trains, vals, tests = make_split_indices(
+            mols, args.split, args.split_sizes, args.data_seed, args.num_replicates
+        )
+        val_indices = [labeled_idxs[val].tolist() for val in vals]
+
+    train_indices = [labeled_idxs[train].tolist() + unlabeled_idxs.tolist() for train in trains]
+    test_indices = [labeled_idxs[test].tolist() for test in tests]
 
     return train_indices, val_indices, test_indices
 
 
 def gather_validation_sets(args, train_indices, val_indices):
-    """With ``--disjoint-validation``, the validation sets of the models lie inside the training
-    indices. Return the training indices, the union of the validation sets, and the positions in
-    the training indices of each set. Otherwise, return the indices unchanged and no positions."""
+    """gather the validation sets of the models, which lie inside the training indices with
+    ``--disjoint-validation``, into their union, and find the positions of each set in the training
+    indices. Otherwise, return the validation indices unchanged and no positions."""
     if not args.disjoint_validation:
-        return train_indices, val_indices, [None] * len(train_indices)
+        return val_indices, [None] * len(train_indices)
 
-    trains, unions, folds = [], [], []
+    unions, folds = [], []
     for train, val in zip(train_indices, val_indices):
         union = sorted(set().union(*val))
+        if len(union) < sum(len(idxs) for idxs in val):
+            raise ArgumentError(
+                argument=None,
+                message="With --disjoint-validation, the validation sets of the models must be disjoint",
+            )
         if not set(union) <= set(train):
             raise ArgumentError(
                 argument=None,
                 message="With --disjoint-validation, the validation indices must be among the training indices",
             )
         position = {idx: i for i, idx in enumerate(train)}
-        trains.append(train)
         unions.append(union)
         folds.append([[position[idx] for idx in idxs] for idxs in val])
 
-    return trains, unions, folds
+    return unions, folds
 
 
 def summarize(
@@ -2261,19 +2263,16 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
 
     # the input scalers are fit on the training data, or, with one validation set per model, on
     # all labeled data, since the models share their input scalers
-    fit_data = list(labeled_data)
+    fit_data = labeled_data
     if val_folds is None:
-        labeled_data += val_dset.data
+        labeled_data = labeled_data + val_dset.data
         val_indices = [range(len(fit_data), len(labeled_data))] * args.ensemble_size
     else:  # positions among the labeled data
         position = np.cumsum(is_labeled) - 1
         val_indices = [position[fold] for fold in val_folds]
     labeled = to_dataset(labeled_data)
     unlabeled = to_dataset(unlabeled_data) if unlabeled_data else None
-    try:
-        data = EnsembleDataset(labeled, val_indices, unlabeled)
-    except (TypeError, ValueError) as e:
-        raise ArgumentError(argument=None, message=str(e)) from e
+    data = EnsembleDataset(labeled, val_indices, unlabeled)
     for k in range(data.n_members):
         logger.info(
             f"Model {k}: {len(data.train_view(k))} training and {len(data.val_view(k))} validation data"
@@ -2291,14 +2290,14 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
         )
         load_and_use_pretrained_model_scalers(model_paths[0], labeled, unlabeled)
     else:
+        # `normalize_inputs` also scales the dataset it fits on, so each call needs a new one
         input_transforms = normalize_inputs(to_dataset(fit_data), labeled, args)
         if unlabeled is not None:
             normalize_inputs(to_dataset(fit_data), unlabeled, args)
         if args.task_type == "regression":
-            try:
-                scalers = data.normalize_targets()
-            except ValueError as e:
-                raise ArgumentError(argument=None, message=str(e)) from e
+            scalers = data.normalize_targets()
+            for k, scaler in enumerate(scalers):
+                logger.info(f"Model {k} train data: mean = {scaler.mean_} | std = {scaler.scale_}")
             output_transforms = [UnscaleTransform.from_standard_scaler(s) for s in scalers]
 
     if not args.no_cache:
@@ -2361,9 +2360,14 @@ def train_ensemble(args, train_dset, val_dset, val_folds, test_dset, output_dir)
             message="--disjoint-validation and --agreement-weight support training on one device only. Use --devices 1.",
         )
     try:
-        val_loaders = data.val_dataloaders(args.batch_size, args.num_workers, args.batch_norm)
+        val_loaders = data.val_dataloaders(
+            args.batch_size, args.num_workers, drop_last=args.batch_norm
+        )
     except ValueError as e:
-        raise ArgumentError(argument=None, message=str(e)) from e
+        message = (
+            f"{e} With --batch-norm, each validation set must have at least --batch-size data."
+        )
+        raise ArgumentError(argument=None, message=message) from e
     train_loader = data.train_dataloader(
         args.batch_size,
         num_workers=args.num_workers,

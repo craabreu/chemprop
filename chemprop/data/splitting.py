@@ -194,7 +194,7 @@ def _make_split_indices(
 
 
 def make_fold_indices(
-    mols: Sequence[Chem.Mol],
+    mols: Sequence[Chem.Mol] | Sequence[int],
     n_folds: int,
     val_size: float = 0.1,
     split: SplitType | str = "random",
@@ -204,9 +204,9 @@ def make_fold_indices(
 
     Parameters
     ----------
-    mols : Sequence[Chem.Mol]
-        Sequence of RDKit molecules to draw the validation sets from. Any test data must have been
-        removed from it.
+    mols : Sequence[Chem.Mol] | Sequence[int]
+        Sequence of RDKit molecules to draw the validation sets from, or any sequence with one item
+        per datum if using random splitting. Any test data must have been removed from it.
     n_folds : int
         The number of validation sets
     val_size : float, optional
@@ -246,7 +246,7 @@ def make_fold_indices(
     n_val = round(n_folds * val_size * len(mols))
     if n_val < n_folds:
         raise ValueError(
-            f"Not enough data for {n_folds} validation set(s) of size {val_size}! got: {len(mols)}"
+            f"Not enough data for {n_folds} validation set(s) of size {val_size}. Got {len(mols)} data."
         )
 
     # astartes rounds the size of a validation set down in a split by scaffolds or clusters and

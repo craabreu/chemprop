@@ -178,10 +178,6 @@ def test_fold_indices_scaffold_balanced(mols):
     assert len(scaffolds[0] | scaffolds[1] | scaffolds[2]) == sum(map(len, scaffolds))
 
 
-# a scaffold shared by 60 of 100 molecules does not fit in a validation set of 20
-COMMON_SCAFFOLD = [Chem.MolFromSmiles("c1ccccc1" + "C" * i) for i in range(1, 61)]
-
-
 @pytest.mark.parametrize(
     "n_mols, n_folds, kwargs, error",
     [
@@ -189,10 +185,15 @@ COMMON_SCAFFOLD = [Chem.MolFromSmiles("c1ccccc1" + "C" * i) for i in range(1, 61
         (5, 10, dict(val_size=0.1), "Not enough data"),
         (100, 3, dict(split="kennard_stone"), "Unsupported split type"),
         (100, 3, dict(split="kmeans"), "Unsupported split type"),
-        (40, 3, dict(val_size=0.2, split="scaffold_balanced"), "Could not draw"),
     ],
 )
 def test_fold_indices_refusals(mols, n_mols, n_folds, kwargs, error):
-    mols = COMMON_SCAFFOLD + list(mols[:n_mols]) if error == "Could not draw" else mols[:n_mols]
     with pytest.raises(ValueError, match=error):
-        make_fold_indices(mols, n_folds, **kwargs)
+        make_fold_indices(mols[:n_mols], n_folds, **kwargs)
+
+
+def test_fold_indices_refuse_a_scaffold_too_common_for_a_validation_set(mols):
+    # 60 of these 100 molecules share a scaffold, too many for a validation set of 20
+    common = [Chem.MolFromSmiles("c1ccccc1" + "C" * i) for i in range(1, 61)]
+    with pytest.raises(ValueError, match="Could not draw"):
+        make_fold_indices(common + list(mols[:40]), 3, val_size=0.2, split="scaffold_balanced")

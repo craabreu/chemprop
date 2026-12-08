@@ -151,11 +151,6 @@ class HpoptSubcommand(Subcommand):
         args = process_hpopt_args(args)
         validate_common_args(args)
         validate_train_args(args)
-        if trains_jointly(args):
-            raise ArgumentError(
-                argument=None,
-                message="--disjoint-validation and --agreement-weight are not supported in hpopt",
-            )
         args.output_dir.mkdir(exist_ok=True, parents=True)
         main(args)
 
@@ -281,6 +276,12 @@ def add_hpopt_args(parser: ArgumentParser) -> ArgumentParser:
 
 
 def process_hpopt_args(args: Namespace) -> Namespace:
+    if trains_jointly(args):
+        raise ArgumentError(
+            argument=None,
+            message="--disjoint-validation and --agreement-weight are not supported in hpopt",
+        )
+
     if args.hpopt_save_dir is None:
         args.hpopt_save_dir = Path(f"chemprop_hpopt/{args.data_path[0].stem}")
 

@@ -2,10 +2,10 @@
 agreement on unlabeled data.
 """
 
-from argparse import ArgumentError
 import json
 from pathlib import Path
 
+from configargparse import ArgumentError
 import numpy as np
 import pandas as pd
 import pytest
@@ -24,6 +24,19 @@ def data_path(data_dir):
     return str(data_dir / "regression" / "mol" / "mol.csv")
 
 
+@pytest.fixture
+def input_fit_sizes(monkeypatch):
+    """the sizes of the datasets that the input scalers are fit on"""
+    sizes = []
+
+    def spy(train_dset, val_dset, args):
+        sizes.append(len(train_dset))
+        return normalize_inputs(train_dset, val_dset, args)
+
+    monkeypatch.setattr("chemprop.cli.train.normalize_inputs", spy)
+    return sizes
+
+
 def train(monkeypatch, data_path, save_dir, *extra_args):
     args = ["chemprop", "train", "-i", data_path, "--epochs", "3", "--num-workers", "0"]
     args += ["--message-hidden-dim", "32", "--ffn-hidden-dim", "32"]
@@ -37,52 +50,50 @@ def train(monkeypatch, data_path, save_dir, *extra_args):
 
 
 @pytest.mark.parametrize(
-    "args",
+    "args, match",
     [
-        ["--disjoint-validation", "--ensemble-size", "1"],
-        ["--disjoint-validation", "--splits-column", "split"],
-        ["--disjoint-validation", "--task-type", "regression-mve"],
-        ["--disjoint-validation", "--use-cuikmolmaker-featurization"],
-        ["--agreement-weight", "-1.0"],
-        ["--agreement-weight", "1.0"],
-        ["--disjoint-validation", "--split-sizes", "0.9", "0", "0.1"],
-        ["--disjoint-validation", "--split-sizes", "0.89", "0.01", "0.1", "--batch-norm"],
-    ],
-    ids=[
-        "one member",
-        "splits column",
-        "task type",
-        "cuik-molmaker",
-        "negative weight",
-        "no unlabeled data",
-        "no validation data",
-        "validation data dropped",
+        (["--disjoint-validation", "--ensemble-size", "1"], "ensemble size"),
+        (["--disjoint-validation", "--splits-column", "split"], "--splits-column"),
+        (["--disjoint-validation", "--task-type", "regression-mve"], "regression-mve"),
+        (["--disjoint-validation", "--use-cuikmolmaker-featurization"], "cuik"),
+        (["--agreement-weight", "-1.0"], "--agreement-weight must not"),
+        (["--disjoint-validation", "--agreement-warmup-epochs", "-1"], "--agreement-warmup"),
+        (["--agreement-weight", "1.0"], "without target values"),
+        (["--disjoint-validation", "--split-sizes", "0.9", "0", "0.1"], "need validation data"),
+        (
+            ["--disjoint-validation", "--split-sizes", "0.89", "0.01", "0.1", "--batch-norm"],
+            "--batch-size",
+        ),
     ],
 )
-def test_train_ensemble_refusals(monkeypatch, data_path, tmp_path, args):
-    with pytest.raises(ArgumentError):
+def test_train_ensemble_refusals(monkeypatch, data_path, tmp_path, args, match):
+    with pytest.raises(ArgumentError, match=match):
         train(monkeypatch, data_path, tmp_path, *args)
 
 
 @pytest.mark.parametrize(
-    "val, args",
+    "val, args, match",
     [
-        ([list(range(80, 85)), list(range(85, 90))], []),
-        (list(range(80, 90)), ["--disjoint-validation"]),
+        ([list(range(80, 85)), list(range(85, 90))], [], "needs --disjoint-validation"),
+        (list(range(80, 90)), ["--disjoint-validation"], "one list"),
+        (
+            [list(range(80, 84)), list(range(83, 87)), list(range(87, 90))],
+            ["--disjoint-validation"],
+            "disjoint",
+        ),
     ],
-    ids=["one list per member without the option", "one list with the option"],
 )
-def test_splits_file_must_match_the_option(monkeypatch, data_path, tmp_path, val, args):
+def test_splits_file_refusals(monkeypatch, data_path, tmp_path, val, args, match):
     splits_file = tmp_path / "splits.json"
     splits_file.write_text(
-        json.dumps([{"train": list(range(80)), "val": val, "test": list(range(90, 100))}])
+        json.dumps([{"train": list(range(90)), "val": val, "test": list(range(90, 100))}])
     )
 
-    with pytest.raises(ArgumentError):
+    with pytest.raises(ArgumentError, match=match):
         train(monkeypatch, data_path, tmp_path / "out", "--splits-file", str(splits_file), *args)
 
 
-def test_train_disjoint_validation(monkeypatch, data_path, tmp_path):
+def test_train_disjoint_validation(monkeypatch, data_path, tmp_path, input_fit_sizes):
     (splits,) = train(
         monkeypatch,
         data_path,
@@ -94,6 +105,7 @@ def test_train_disjoint_validation(monkeypatch, data_path, tmp_path):
         "r2",
     )
 
+    assert set(input_fit_sizes) == {90}  # inputs are scaled with all data outside the test set
     val = [set(idxs) for idxs in splits["val"]]
     assert [len(idxs) for idxs in val] == [10, 10, 10]
     assert len(val[0] | val[1] | val[2]) == 30
@@ -117,22 +129,23 @@ def test_train_disjoint_validation_sets_may_cover_all_data(monkeypatch, data_pat
         assert (tmp_path / f"model_{i}" / "best.pt").exists()
 
 
-def test_train_agreement(monkeypatch, data_path, tmp_path):
+def test_train_without_test_data_keeps_every_datum(monkeypatch, data_path, tmp_path):
+    # 0.5 + 0.15 is not exactly 0.65 in floating point
+    args = ["--disjoint-validation", "--split-sizes", "0.5", "0.15", "0"]
+    (splits,) = train(monkeypatch, data_path, tmp_path, *args)
+
+    assert sorted(splits["train"]) == list(range(100))
+
+
+def test_train_agreement(monkeypatch, data_path, tmp_path, input_fit_sizes):
     df = pd.read_csv(data_path)
     unlabeled = df.iloc[:20].assign(lipo=float("nan"))
     pd.concat([df, unlabeled]).to_csv(tmp_path / "data.csv", index=False)
 
-    fit_sizes = []
-
-    def spy(train_dset, val_dset, args):
-        fit_sizes.append(len(train_dset))
-        return normalize_inputs(train_dset, val_dset, args)
-
-    monkeypatch.setattr("chemprop.cli.train.normalize_inputs", spy)
     args = ["--agreement-weight", "1.0", "--batch-size", "16"]
     (splits,) = train(monkeypatch, str(tmp_path / "data.csv"), tmp_path / "out", *args)
 
-    assert set(fit_sizes) == {80}  # inputs are scaled with the training data only
+    assert set(input_fit_sizes) == {80}  # inputs are scaled with the training data only
 
     assert set(range(100, 120)) <= set(splits["train"])
     assert [len(splits[key]) for key in ("train", "val", "test")] == [100, 10, 10]
@@ -144,12 +157,13 @@ def test_train_agreement(monkeypatch, data_path, tmp_path):
 def test_train_continues_each_member_from_its_own_model(monkeypatch, data_path, tmp_path):
     train(monkeypatch, data_path, tmp_path / "a", "--disjoint-validation")
     scalers = []
+    normalize_targets = EnsembleDataset.normalize_targets
 
     def spy(self, *args):
-        scalers.extend(normalize_targets(self, *args))
-        return scalers
+        result = normalize_targets(self, *args)
+        scalers.extend(result)
+        return result
 
-    normalize_targets = EnsembleDataset.normalize_targets
     monkeypatch.setattr(EnsembleDataset, "normalize_targets", spy)
     args = ["--disjoint-validation", "--data-seed", "1", "--checkpoint", str(tmp_path / "a")]
     train(monkeypatch, data_path, tmp_path / "b", *args)
@@ -187,7 +201,7 @@ def test_natural_key_orders_models_by_number():
 
 def test_hpopt_refuses_ensemble_options(monkeypatch, data_path, tmp_path):
     args = ["chemprop", "hpopt", "-i", data_path, "--epochs", "3", "--hpopt-save-dir"]
-    args += [str(tmp_path), "--ensemble-size", "3", "--disjoint-validation"]
+    args += [str(tmp_path), "--disjoint-validation"]
 
     with monkeypatch.context() as m:
         m.setattr("sys.argv", args)
